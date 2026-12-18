@@ -1707,7 +1707,7 @@ public class Direct {
         if (outcome == Attempt.READY_DROPPED) {
             this.lastHaAutoFailureMs = 0L;
             setStatus(manual
-                    ? "Home Assistant connection dropped. Tap Reconnect to try Home Assistant again, or Switch to device to connect direct yourself."
+                    ? "Home Assistant connection dropped. Tap Reconnect to try Home Assistant again, or pick a device in Settings to connect direct yourself."
                     : "Home Assistant connection dropped. Looking for Home Assistant again\u2026");
             return outcome;
         }
@@ -1728,10 +1728,10 @@ public class Direct {
         diag("HA all candidates failed: " + detail);
         if (manual) {
             setStatus(detail
-                    + " Not searching anything else. Tap Reconnect to look again, or Switch to device to connect direct yourself.");
+                    + " Not searching anything else. Tap Reconnect to look again, or pick a device in Settings to connect direct yourself.");
         } else {
             this.lastHaAutoFailureMs = System.currentTimeMillis();
-            setStatus(detail + " Looking for Home Assistant again shortly \u2014 direct Wi-Fi/Bluetooth will not connect by themselves. Tap Switch to device to connect direct yourself.");
+            setStatus(detail + " Looking for Home Assistant again shortly \u2014 direct Wi-Fi/Bluetooth will not connect by themselves. Pick a device in Settings to connect direct yourself.");
             diag("HA auto failed; retrying HA only, no direct fall-through");
         }
         return Attempt.FAILED;

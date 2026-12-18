@@ -771,12 +771,12 @@ public final class Logic {
     public static String pathModeLabel(boolean haManual, boolean deviceManual,
                                        boolean haConfigured) {
         if (haManual) {
-            return "Home Assistant only \u2014 you switched to it with the button. Tap Switch to device to connect direct yourself.";
+            return "Home Assistant only \u2014 you switched to it with the button. Pick a device in Settings to connect direct yourself.";
         }
         if (deviceManual) {
-            return "Direct device only \u2014 you switched to it yourself. Tap Switch to Home Assistant to go back to automatic TCP proxy.";
+            return "Direct device only \u2014 you picked it yourself. Tap Reconnect in Settings to go back to automatic TCP proxy.";
         }
-        return "Automatic: Home Assistant TCP proxy only. It finds Home Assistant on this Wi-Fi and connects by itself, and stays until it drops. Wi-Fi/Bluetooth direct only when you pick a device or tap Switch to device.";
+        return "Automatic: Home Assistant TCP proxy only. It finds Home Assistant on this Wi-Fi and connects by itself, and stays until it drops. Wi-Fi/Bluetooth direct only when you pick a device yourself in Settings.";
     }
 
     // ---- v1.24 node map (Web Mercator / OSM slippy tiles) ----

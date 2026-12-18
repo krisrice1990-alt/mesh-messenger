@@ -145,7 +145,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         if (this.engine.username().isEmpty()) {
             showUsername();
         } else if ("device".equals(this.restoredScreen)) {
-            showDevice();
+            showSettings();
         } else if ("map".equals(this.restoredScreen)) {
             showMap();
         } else if ("settings".equals(this.restoredScreen)) {
@@ -172,8 +172,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         this.switcher.start();
         this.switcher.tickNow();
         ensureService();
-        if ("device".equals(this.screen)) {
-            // Opening/resuming Device lists direct devices by itself
+        if ("settings".equals(this.screen)) {
+            // Opening/resuming Settings lists direct devices by itself
             // when not connected. While latched it never searches.
             // (HA auto-discovery runs in the connection cycle.)
             if (!this.direct.latchedConnected()) {
@@ -212,8 +212,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         super.onRequestPermissionsResult(i, strArr, iArr);
         if (i == 8) {
             if (hasBlePermission()) {
-                if ("device".equals(this.screen)) {
-                    showDevice();
+                if ("settings".equals(this.screen)) {
+                    showSettings();
                     // Granting permission paused the app and killed any
                     // scan; start listing again now.
                     if ("ble".equals(this.deviceTransport) && !this.direct.latchedConnected()) {
@@ -224,8 +224,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 return;
             } else {
                 Toast.makeText(this, "Bluetooth permission was not allowed, so the app cannot find or connect to your device. Allow Bluetooth for Mesh Messenger in the phone Settings → Apps → Mesh Messenger → Permissions.", 1).show();
-                if ("device".equals(this.screen)) {
-                    showDevice();
+                if ("settings".equals(this.screen)) {
+                    showSettings();
                     return;
                 }
                 return;
@@ -263,7 +263,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
         if ("chat".equals(this.screen)) {
             refreshChat(true);
-        } else if ("device".equals(this.screen)) {
+        } else if ("settings".equals(this.screen)) {
             refreshDeviceScreen();
         } else if ("map".equals(this.screen)) {
             refreshMap();
@@ -478,7 +478,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.setOrientation(0);
         linearLayout.setBackgroundColor(SURFACE);
         linearLayout.setPadding(dp(12), dp(6), dp(12), dp(8));
-        String[][] strArr = {new String[]{"chat", "💬", "Chat"}, new String[]{"map", "🗺", "Map"}, new String[]{"device", "📡", "Device"}, new String[]{"settings", "⚙", "Settings"}};
+        String[][] strArr = {new String[]{"chat", "💬", "Chat"}, new String[]{"map", "🗺", "Map"}, new String[]{"settings", "⚙", "Settings"}};
         for (int i = 0; i < strArr.length; i++) {
             String[] strArr2 = strArr[i];
             boolean zEquals = strArr2[0].equals(str);
@@ -517,7 +517,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         if (str.equals(this.screen)) {
             return;
         }
-        if (!"device".equals(str)) {
+        if (!"settings".equals(str)) {
             this.direct.stopScan();
             this.direct.stopWifiDiscovery();
             this.direct.clearManualSuppress();
@@ -531,8 +531,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             showChat();
         } else if ("map".equals(str)) {
             showMap();
-        } else if ("device".equals(str)) {
-            showDevice();
         } else {
             showSettings();
         }
@@ -643,24 +641,21 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         this.engine.setUsername(name);
     }
 
+    // Settings cleanup: Device lives inside Settings. Old call sites that
+    // refreshed the Device screen now refresh Settings.
     private void showDevice() {
+        showSettings();
+    }
+
+    private void addDeviceSection(LinearLayout linearLayout) {
         String str;
         Button buttonPrimaryButton;
         Button buttonPrimaryButton2;
-        this.screen = "device";
         if (this.deviceTransport == null) {
             this.deviceTransport = this.direct.transport();
         }
-        LinearLayout linearLayoutRootLayout = rootLayout();
-        linearLayoutRootLayout.addView(screenHeader("Device", "Now using: " + this.switcher.activeLabel()));
-        ScrollView scrollView = new ScrollView(this);
-        LinearLayout linearLayout = new LinearLayout(this);
-        linearLayout.setOrientation(1);
-        linearLayout.setPadding(dp(16), dp(4), dp(16), dp(20));
-        scrollView.addView(linearLayout);
-        linearLayoutRootLayout.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1.0f));
         LinearLayout linearLayoutCard = card();
-        linearLayoutCard.addView(sectionTitle("Connection"));
+        linearLayoutCard.addView(sectionTitle("Connection & device"));
         TextView textViewLabel = label(currentConnectionText(), 15, TEXT, false);
         this.deviceStatusView = textViewLabel;
         linearLayoutCard.addView(textViewLabel);
@@ -690,40 +685,14 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             linearLayout2.addView(buttonPlainButton2);
         }
         linearLayoutCard.addView(linearLayout2);
-        Button switchButton = this.direct.deviceManual()
-                ? primaryButton("Switch to Home Assistant (automatic TCP proxy)")
-                : plainButton("Switch to device (Wi-Fi/Bluetooth)");
-        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(-1, -2);
-        switchParams.topMargin = dp(8);
-        switchButton.setLayoutParams(switchParams);
-        switchButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                if (MainActivity.this.direct.deviceManual()) {
-                    MainActivity.this.deviceTransport = "ha";
-                    MainActivity.this.direct.reconnectDirect();
-                } else {
-                    MainActivity.this.direct.switchToDevice();
-                    MainActivity.this.deviceTransport = MainActivity.this.direct.transport();
-                }
-                MainActivity.this.switcher.start();
-                MainActivity.this.ensureService();
-                MainActivity.this.showDevice();
-            }
-        });
-        linearLayoutCard.addView(switchButton);
+        TextView modeNote = label(connectionModeText()
+                + " Automatic connection is Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth connect only when you tap Connect on a device yourself. While connected, nothing searches.", 13, MUTED, false);
+        modeNote.setPadding(0, dp(12), 0, 0);
+        linearLayoutCard.addView(modeNote);
         linearLayout.addView(linearLayoutCard);
-        LinearLayout linearLayoutCard2 = card();
-        linearLayoutCard2.addView(sectionTitle("How this phone connects"));
-        str = connectionModeText() + " Now using: " + this.switcher.activeLabel() + ".";
         int i = MUTED;
-        linearLayoutCard2.addView(label(str, 14, TEXT, false));
-        TextView textViewLabel2 = label("While connected, this screen does not search. Automatic connection is Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth connect only when you tap Connect on a device yourself.", 13, i, false);
-        textViewLabel2.setPadding(0, dp(10), 0, 0);
-        linearLayoutCard2.addView(textViewLabel2);
-        linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard3 = card();
-        linearLayoutCard3.addView(sectionTitle("Find my device"));
+        linearLayoutCard3.addView(sectionTitle("Find a device"));
         LinearLayout linearLayout3 = new LinearLayout(this);
         linearLayout3.setOrientation(0);
         linearLayout3.setBackground(rounded(BG, 14));
@@ -766,9 +735,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         this.deviceFoundLayout = linearLayout4;
         linearLayout4.setOrientation(1);
         linearLayoutCard3.addView(this.deviceFoundLayout);
-        Button buttonPlainButton3 = plainButton("ha".equals(this.deviceTransport)
-                ? (this.direct.deviceManual() ? "Switch to Home Assistant (automatic TCP proxy)" : "Switch to device (Wi-Fi/Bluetooth)")
-                : "Search");
+        Button buttonPlainButton3 = plainButton("Search");
         LinearLayout.LayoutParams layoutParams2 = new LinearLayout.LayoutParams(-1, -2);
         layoutParams2.topMargin = dp(10);
         buttonPlainButton3.setLayoutParams(layoutParams2);
@@ -778,7 +745,9 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 MainActivity.this.lambda$showDevice$18(view);
             }
         });
-        linearLayoutCard3.addView(buttonPlainButton3);
+        if (!"ha".equals(this.deviceTransport)) {
+            linearLayoutCard3.addView(buttonPlainButton3);
+        }
         if ("ble".equals(this.deviceTransport) && !this.direct.bluetoothOn()) {
             Button buttonPrimaryButton3 = primaryButton("Open Bluetooth settings");
             LinearLayout.LayoutParams layoutParams3 = new LinearLayout.LayoutParams(-1, -2);
@@ -791,65 +760,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 }
             });
             linearLayoutCard3.addView(buttonPrimaryButton3);
-        }
-        if ("ha".equals(this.deviceTransport)) {
-            TextView haNote = label(this.direct.haConfigured()
-                    ? "Home Assistant is set up on this phone at " + this.direct.haAddressText() + " and the app connects to its TCP proxy automatically, no login on your own Wi-Fi. The Meshtastic TCP Proxy must be on in Home Assistant: Settings → Devices & services → Meshtastic gateway → Configure → Meshtastic TCP Proxy → Enable TCP Proxy (TCP Port 4403) → Submit."
-                    : "No Home Assistant address saved yet — the app looks for it on this Wi-Fi by itself and connects to its Meshtastic TCP Proxy automatically (no login); the proxy must be on in Home Assistant. You can also type its address below.", 13, i, false);
-            haNote.setPadding(0, dp(10), 0, dp(4));
-            linearLayoutCard3.addView(haNote);
-            Button haAdvanced = plainButton(this.direct.haConfigured()
-                    ? "Advanced — change Home Assistant address"
-                    : "Set up Home Assistant — type its address");
-            LinearLayout.LayoutParams haAdvancedParams = new LinearLayout.LayoutParams(-1, -2);
-            haAdvancedParams.topMargin = dp(8);
-            haAdvanced.setLayoutParams(haAdvancedParams);
-            linearLayoutCard3.addView(haAdvanced);
-            final LinearLayout haLayout = new LinearLayout(this);
-            haLayout.setOrientation(1);
-            haLayout.setVisibility(8);
-            haLayout.setPadding(0, dp(12), 0, 0);
-            haLayout.addView(label("Home Assistant IP or hostname (port optional)", 13, i, true));
-            final EditText haField = field("192.168.1.50 or 192.168.1.50:4403", this.direct.haAddressText(), false);
-            haLayout.addView(haField);
-            Button haConnect = primaryButton("Connect to this Home Assistant");
-            haConnect.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-            haConnect.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View view) {
-                    Logic.HostPort parsed = Logic.parseHaProxyAddress(haField.getText().toString());
-                    if (parsed == null) {
-                        Toast.makeText(MainActivity.this, "Type the Home Assistant IP address or hostname, with no spaces.", 1).show();
-                        return;
-                    }
-                    MainActivity.this.direct.chooseHaAddress(parsed.host, parsed.port);
-                    MainActivity.this.ensureService();
-                    MainActivity.this.switcher.start();
-                    MainActivity.this.showChat();
-                }
-            });
-            haLayout.addView(haConnect);
-            if (this.direct.haConfigured()) {
-                Button haAuto = plainButton("Forget saved Home Assistant address — search for it fresh");
-                LinearLayout.LayoutParams haAutoParams = new LinearLayout.LayoutParams(-1, -2);
-                haAutoParams.topMargin = dp(8);
-                haAuto.setLayoutParams(haAutoParams);
-                haAuto.setOnClickListener(new View.OnClickListener() {
-                    @Override
-                    public void onClick(View view) {
-                        MainActivity.this.direct.clearHaAddress();
-                        MainActivity.this.showDevice();
-                    }
-                });
-                haLayout.addView(haAuto);
-            }
-            linearLayoutCard3.addView(haLayout);
-            haAdvanced.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View view) {
-                    haLayout.setVisibility(haLayout.getVisibility() == 0 ? 8 : 0);
-                }
-            });
         }
         if ("wifi".equals(this.deviceTransport)) {
             Button buttonPlainButton4 = plainButton("Advanced — type address myself");
@@ -884,7 +794,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
         linearLayout.addView(linearLayoutCard3);
         linearLayout.addView(channelCard());
-        setShellContent(linearLayoutRootLayout, "device");
         refreshDeviceScreen();
         if (!this.direct.latchedConnected()
                 && ("wifi".equals(this.deviceTransport) || "ble".equals(this.deviceTransport))) {
@@ -925,19 +834,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     }
 
     public void lambda$showDevice$18(View view) {
-        if ("ha".equals(this.deviceTransport)) {
-            if (this.direct.deviceManual()) {
-                // Back to automatic Home Assistant TCP proxy.
-                this.direct.reconnectDirect();
-            } else {
-                this.direct.switchToDevice();
-                this.deviceTransport = this.direct.transport();
-            }
-            this.switcher.start();
-            ensureService();
-            showDevice();
-            return;
-        } else {
+        if (!"ha".equals(this.deviceTransport)) {
             startDiscoveryForTransport(false, true);
         }
         refreshDeviceScreen();
@@ -2436,37 +2333,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         return fSpeechRate < 0.9f ? "Slow" : fSpeechRate < 1.1f ? "Normal" : "Fast";
     }
 
-    private LinearLayout connectionCard() {
-        LinearLayout linearLayoutCard = card();
-        linearLayoutCard.addView(sectionTitle("Connection"));
-        linearLayoutCard.addView(label(connectionModeText()
-                + " Now using: " + this.switcher.activeLabel() + ".", 14, TEXT, false));
-        Button switchButton = this.direct.deviceManual()
-                ? primaryButton("Switch to Home Assistant (automatic TCP proxy)")
-                : plainButton("Switch to device (Wi-Fi/Bluetooth)");
-        LinearLayout.LayoutParams switchParams = new LinearLayout.LayoutParams(-1, -2);
-        switchParams.topMargin = dp(10);
-        switchButton.setLayoutParams(switchParams);
-        switchButton.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View view) {
-                if (MainActivity.this.direct.deviceManual()) {
-                    MainActivity.this.direct.reconnectDirect();
-                } else {
-                    MainActivity.this.direct.switchToDevice();
-                }
-                MainActivity.this.switcher.start();
-                MainActivity.this.ensureService();
-                MainActivity.this.showSettings();
-            }
-        });
-        linearLayoutCard.addView(switchButton);
-        TextView security = label("Home Assistant connects on your own network with no login, so anyone on that Wi-Fi can reach it \u2014 keep Home Assistant off the internet and on trusted Wi-Fi only. The TCP proxy connects automatically; Switch to device stops that for this session.", 13, MUTED, false);
-        security.setPadding(0, dp(12), 0, 0);
-        linearLayoutCard.addView(security);
-        return linearLayoutCard;
-    }
-
     /* JADX INFO: Access modifiers changed from: private */
     public void showSettings() {
         this.screen = "settings";
@@ -2478,6 +2344,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.setPadding(dp(16), dp(4), dp(16), dp(20));
         scrollView.addView(linearLayout);
         linearLayoutRootLayout.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1.0f));
+        // Connection & device first (was the Device tab).
+        addDeviceSection(linearLayout);
         LinearLayout linearLayoutCard = card();
         linearLayoutCard.addView(sectionTitle("Username"));
         linearLayoutCard.addView(label(this.engine.username().isEmpty()
@@ -2512,7 +2380,31 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayoutCard.addView(usernameNote);
         int i = TEXT;
         linearLayout.addView(linearLayoutCard);
-        linearLayout.addView(connectionCard());
+        LinearLayout linearLayoutCard3 = card();
+        linearLayoutCard3.addView(sectionTitle("Notifications"));
+        int i2 = MUTED;
+        Switch r72 = new Switch(this);
+        r72.setText("Notify me about new messages");
+        r72.setTextColor(i);
+        r72.setTextSize(16.0f);
+        r72.setMinHeight(dp(52));
+        r72.setChecked(this.engine.notificationsOn());
+        r72.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() { // from class: com.meshmessenger.app.MainActivity.36
+            @Override // android.widget.CompoundButton.OnCheckedChangeListener
+            public final void onCheckedChanged(CompoundButton compoundButton, boolean z) {
+                MainActivity.this.lambda$showSettings$34(compoundButton, z);
+            }
+        });
+        linearLayoutCard3.addView(r72);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 && this.engine.notificationsOn()) {
+            TextView textViewLabel5 = label("⚠ This phone is blocking notifications for Mesh Messenger, so new-message alerts will not show. Turn them on in the phone Settings → Apps → Mesh Messenger → Notifications.", 14, DANGER, true);
+            textViewLabel5.setPadding(0, dp(6), 0, 0);
+            linearLayoutCard3.addView(textViewLabel5);
+        }
+        TextView textViewLabel6 = label("On: the connection (automatic Home Assistant TCP proxy, or a direct device you picked) stays up in the background with a steady \"Listening for messages\" notification. If alerts are late overnight, set Mesh Messenger battery use to Unrestricted in the phone settings. Off: no background connection, no alerts while the app is closed.", 13, i2, false);
+        textViewLabel6.setPadding(0, dp(6), 0, 0);
+        linearLayoutCard3.addView(textViewLabel6);
+        linearLayout.addView(linearLayoutCard3);
         LinearLayout linearLayoutCard2 = card();
         linearLayoutCard2.addView(sectionTitle("Read aloud"));
         Switch r7 = new Switch(this);
@@ -2528,7 +2420,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
         });
         linearLayoutCard2.addView(r7);
-        int i2 = MUTED;
+        i2 = MUTED;
         TextView textViewLabel4 = label("Off by default. On: each new message is read out loud with the sender's name. Your own messages are never read out automatically. For reading while the app is closed, notifications below must also be on. Tap 🔊 Hear it under any message to hear just that one.", 13, i2, false);
         textViewLabel4.setPadding(0, dp(6), 0, dp(12));
         linearLayoutCard2.addView(textViewLabel4);
@@ -2558,46 +2450,13 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         buttonPlainButton5.setLayoutParams(layoutParams3);
         linearLayoutCard2.addView(buttonPlainButton5);
         linearLayout.addView(linearLayoutCard2);
-        LinearLayout linearLayoutCard3 = card();
-        linearLayoutCard3.addView(sectionTitle("Notifications"));
-        Switch r72 = new Switch(this);
-        r72.setText("Notify me about new messages");
-        r72.setTextColor(i);
-        r72.setTextSize(16.0f);
-        r72.setMinHeight(dp(52));
-        r72.setChecked(this.engine.notificationsOn());
-        r72.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() { // from class: com.meshmessenger.app.MainActivity.36
-            @Override // android.widget.CompoundButton.OnCheckedChangeListener
-            public final void onCheckedChanged(CompoundButton compoundButton, boolean z) {
-                MainActivity.this.lambda$showSettings$34(compoundButton, z);
-            }
-        });
-        linearLayoutCard3.addView(r72);
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0 && this.engine.notificationsOn()) {
-            TextView textViewLabel5 = label("⚠ This phone is blocking notifications for Mesh Messenger, so new-message alerts will not show. Turn them on in the phone Settings → Apps → Mesh Messenger → Notifications.", 14, DANGER, true);
-            textViewLabel5.setPadding(0, dp(6), 0, 0);
-            linearLayoutCard3.addView(textViewLabel5);
-        }
-        TextView textViewLabel6 = label("On: the connection (automatic Home Assistant TCP proxy, or a direct device you picked) stays up in the background with a steady \"Listening for messages\" notification. If alerts are late overnight, set Mesh Messenger battery use to Unrestricted in the phone settings. Off: no background connection, no alerts while the app is closed.", 13, i2, false);
-        textViewLabel6.setPadding(0, dp(6), 0, 0);
-        linearLayoutCard3.addView(textViewLabel6);
-        linearLayout.addView(linearLayoutCard3);
         LinearLayout linearLayoutCard4 = card();
-        linearLayoutCard4.addView(sectionTitle("About"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.24\nMessaging only, no login. It connects to Home Assistant\u2019s Meshtastic TCP proxy automatically and stays until it drops. Direct Wi-Fi/Bluetooth connect only when you pick a device or tap Switch to device. Chats list like the integration: gateway row, Channels, and Direct messages with search — tap one to open its separate chat, back returns to the list. Map tab shows nodes with a GPS position; nodes without one are listed under the map. Your username is shown on every message you send.", 14, i, false));
-        Button buttonPlainButton6 = plainButton("Reconnect now");
-        LinearLayout.LayoutParams layoutParams4 = new LinearLayout.LayoutParams(-1, -2);
-        layoutParams4.topMargin = dp(12);
-        buttonPlainButton6.setLayoutParams(layoutParams4);
-        buttonPlainButton6.setOnClickListener(new View.OnClickListener() { // from class: com.meshmessenger.app.MainActivity.37
-            @Override // android.view.View.OnClickListener
-            public final void onClick(View view) {
-                MainActivity.this.lambda$showSettings$35(view);
-            }
-        });
-        linearLayoutCard4.addView(buttonPlainButton6);
+        linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.24\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. No login; your username is shown on every message you send.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
-        diagButton.setLayoutParams(layoutParams4);
+        LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
+        diagParams.topMargin = dp(12);
+        diagButton.setLayoutParams(diagParams);
         diagButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -2660,7 +2519,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         if ("chat".equals(this.screen) && this.chatThreadOpen) {
             this.chatThreadOpen = false;
             showChat();
-        } else if ("settings".equals(this.screen) || "device".equals(this.screen)
+        } else if ("settings".equals(this.screen)
                 || "map".equals(this.screen)) {
             goChatGuarded();
         } else {
