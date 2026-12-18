@@ -641,44 +641,75 @@ public final class Logic {
         return name + " Wi-Fi connection was lost" + at + " before setup finished.";
     }
 
-    // Rediscovery pick: same device by mDNS id first, then name,
-    // then saved host; otherwise the first device found (manual
-    // direct-device session only). -1 only when nothing found.
+    // Rediscovery pick (v1.32): when a saved identity exists,
+    // NEVER settle for a different node. If both ids are known
+    // the id must match; otherwise the exact saved host must
+    // match (a candidate whose known id differs from the saved
+    // id is a different node even at the saved host). A name
+    // alone is not identity when an id/host is saved — names
+    // repeat. Only with no saved identity at all may the first
+    // device found be picked (manual direct-device session).
+    // -1 = nothing acceptable found yet; caller keeps waiting.
     public static int pickRediscoveredIndex(String[] ids, String[] names, String[] hosts,
                                             String savedId, String savedName, String savedHost) {
         if (hosts == null || hosts.length == 0) {
             return -1;
         }
-        int byName = -1;
-        int byHost = -1;
-        for (int i = 0; i < hosts.length; i++) {
-            if (savedId != null && !savedId.isEmpty() && ids != null && i < ids.length
-                    && savedId.equals(ids[i])) {
-                return i;
-            }
-            if (byName < 0 && savedName != null && !savedName.isEmpty() && names != null
-                    && i < names.length && savedName.equals(names[i])) {
-                byName = i;
-            }
-            if (byHost < 0 && savedHost != null && !savedHost.isEmpty()
-                    && savedHost.equals(hosts[i])) {
-                byHost = i;
+        boolean hasSavedId = savedId != null && !savedId.isEmpty();
+        boolean hasSavedName = savedName != null && !savedName.isEmpty();
+        boolean hasSavedHost = savedHost != null && !savedHost.isEmpty();
+        if (!hasSavedId && !hasSavedName && !hasSavedHost) {
+            return 0;
+        }
+        if (hasSavedId) {
+            for (int i = 0; i < hosts.length; i++) {
+                if (ids != null && i < ids.length && savedId.equals(ids[i])) {
+                    return i;
+                }
             }
         }
-        if (byName >= 0) {
-            return byName;
+        if (hasSavedHost) {
+            for (int i = 0; i < hosts.length; i++) {
+                String foundId = ids != null && i < ids.length ? ids[i] : null;
+                boolean idConflict = hasSavedId && foundId != null
+                        && !foundId.isEmpty() && !savedId.equals(foundId);
+                if (!idConflict && savedHost.equals(hosts[i])) {
+                    return i;
+                }
+            }
+            return -1;
         }
-        return byHost >= 0 ? byHost : 0;
+        if (!hasSavedId && hasSavedName) {
+            // Name is the only saved identity there is.
+            for (int i = 0; i < hosts.length; i++) {
+                if (names != null && i < names.length && savedName.equals(names[i])) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
-    // Same saved device (by id or name) found at a different host:
-    // its address moved and the saved host must be updated.
+    // Same saved device found at a different host: its address
+    // moved and the saved host must be updated. Proven by id
+    // match, or by name only when neither side has an id.
     public static boolean rediscoveredHostMoved(String savedId, String savedName, String savedHost,
                                                 String foundId, String foundName, String foundHost) {
-        boolean same = (savedId != null && !savedId.isEmpty() && savedId.equals(foundId))
-                || (savedName != null && !savedName.isEmpty() && savedName.equals(foundName));
+        boolean savedIdKnown = savedId != null && !savedId.isEmpty();
+        boolean foundIdKnown = foundId != null && !foundId.isEmpty();
+        boolean same = (savedIdKnown && savedId.equals(foundId))
+                || (!savedIdKnown && !foundIdKnown
+                        && savedName != null && !savedName.isEmpty()
+                        && savedName.equals(foundName));
         return same && foundHost != null && !foundHost.isEmpty()
                 && savedHost != null && !savedHost.equals(foundHost);
+    }
+
+    // Android Bluetooth addresses are uppercase MACs;
+    // getRemoteDevice/setDeviceAddress reject lowercase.
+    // Normalize every saved/found/compared BLE address (v1.32).
+    public static String normalizeBleAddress(String address) {
+        return address == null ? "" : address.trim().toUpperCase(Locale.ROOT);
     }
 
     // HA TCP proxy is attempted automatically (launch /

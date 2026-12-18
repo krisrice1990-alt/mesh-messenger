@@ -30,6 +30,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.ParcelUuid;
+import android.os.PowerManager;
 import com.meshmessenger.app.Engine;
 import com.meshmessenger.app.Proto;
 import java.io.File;
@@ -107,6 +108,8 @@ public class Direct {
     private volatile int bleAttemptSeq = 0;
     private volatile int bleCurrentAttempt = 0;
     private volatile int drainRetryCount = 0;
+    private volatile boolean drainRetryScheduled = false;
+    private volatile PowerManager.WakeLock bleWakeLock;
     private volatile int lastQueueFree = -1;
     private volatile String lastHaFailure = "";
     private volatile String haStepLabel = "";
@@ -117,6 +120,10 @@ public class Direct {
     private BluetoothLeScanner scanner;
     private volatile OutputStream tcpOut;
     private volatile Socket tcpSocket;
+    // v1.32: socket currently inside connectLan(), registered
+    // so stop() can cancel an in-flight connect instead of
+    // letting a stale attempt finish and hijack shared state.
+    private volatile Socket tcpConnectingSocket;
     private volatile BluetoothGattCharacteristic toRadioChar;
     public static final UUID SERVICE_UUID = UUID.fromString("6ba1b218-15a8-461f-9fa8-5dcae273eafd");
     public static final UUID TORADIO_UUID = UUID.fromString("f75c76d2-129e-4dad-a1dd-7866124401e7");
@@ -158,6 +165,15 @@ public class Direct {
     private final ArrayDeque<NsdServiceInfo> resolveQueue = new ArrayDeque<>();
     private boolean resolving = false;
     private long resolvingSinceMs = 0L;
+    // v1.32 NSD resolve token: each resolve gets a fresh
+    // token; only the current token's callback may clear the
+    // resolving state or add a found device. A hung resolve
+    // abandoned by the watchdog (or a lost service) has its
+    // token invalidated, so its late callback cannot clear a
+    // newer resolve's state and start a concurrent resolve.
+    private int resolveTokenSeq = 0;
+    private int resolvingToken = 0;
+    private String resolvingServiceName = null;
     private final Set<String> resolveRetried = new HashSet();
     private volatile int wifiDiscoveryGen = 0;
     private volatile boolean wifiAutoConnect = false;
@@ -354,8 +370,39 @@ public class Direct {
     // First success wins; every failure is logged exactly.
     // If Android itself forbids leaving the VPN (always-on VPN
     // + block-without-VPN), all fail and the log says so plainly.
+    // Register an in-flight connect socket for stop()
+    // cancellation. False = generation already stale.
+    private boolean registerConnectingSocket(Socket sock, int gen) {
+        synchronized (this) {
+            if (!this.running || gen != this.loopGen) {
+                return false;
+            }
+            this.tcpConnectingSocket = sock;
+            return true;
+        }
+    }
+
+    private void unregisterConnectingSocket(Socket sock) {
+        synchronized (this) {
+            if (this.tcpConnectingSocket == sock) {
+                this.tcpConnectingSocket = null;
+            }
+        }
+    }
+
+    private void closeConnectingTcp() {
+        Socket sock;
+        synchronized (this) {
+            sock = this.tcpConnectingSocket;
+            this.tcpConnectingSocket = null;
+        }
+        if (sock != null) {
+            try { sock.close(); } catch (Exception e) { }
+        }
+    }
+
     private Socket connectLan(String host, int port, int timeoutMs,
-                              String what) throws IOException {
+                              String what, int gen) throws IOException {
         InetAddress addr;
         try {
             addr = InetAddress.getByName(host);
@@ -381,42 +428,74 @@ public class Direct {
         for (int i = 0; i < nets.size(); i++) {
             Network net = nets.get(i);
             // 1. socket factory
+            Socket factorySock = null;
             try {
-                Socket sock = net.getSocketFactory().createSocket();
-                sock.connect(target, timeoutMs);
+                factorySock = net.getSocketFactory().createSocket();
+                if (!registerConnectingSocket(factorySock, gen)) {
+                    throw new IOException("stale connection attempt");
+                }
+                factorySock.connect(target, timeoutMs);
+                if (!this.running || gen != this.loopGen) {
+                    throw new IOException("stale connection attempt");
+                }
                 diag(what + ": connected via Wi-Fi network factory " + net);
-                return sock;
+                return factorySock;
             } catch (IOException e) {
                 last = e;
                 if (String.valueOf(e).contains("EPERM")) sawEperm = true;
                 diag(what + ": factory " + net + " failed: " + e);
+                if (factorySock != null) {
+                    unregisterConnectingSocket(factorySock);
+                    try { factorySock.close(); } catch (Exception e2) { }
+                }
+                if (!this.running || gen != this.loopGen) throw e;
             }
             // 2. bindSocket, fresh socket
             Socket sock = new Socket();
             try {
+                if (!registerConnectingSocket(sock, gen)) {
+                    throw new IOException("stale connection attempt");
+                }
                 net.bindSocket(sock);
                 sock.connect(target, timeoutMs);
+                if (!this.running || gen != this.loopGen) {
+                    throw new IOException("stale connection attempt");
+                }
                 diag(what + ": connected via bindSocket " + net);
                 return sock;
             } catch (IOException e) {
                 last = e;
                 if (String.valueOf(e).contains("EPERM")) sawEperm = true;
                 diag(what + ": bindSocket " + net + " failed: " + e);
+                unregisterConnectingSocket(sock);
                 try { sock.close(); } catch (Exception e2) { }
+                if (!this.running || gen != this.loopGen) throw e;
             }
         }
         // 3. explicitly requested Wi-Fi network
         Network req = requestedWifiNetwork();
         if (req != null && !nets.contains(req)) {
+            Socket reqSock = null;
             try {
-                Socket sock = req.getSocketFactory().createSocket();
-                sock.connect(target, timeoutMs);
+                reqSock = req.getSocketFactory().createSocket();
+                if (!registerConnectingSocket(reqSock, gen)) {
+                    throw new IOException("stale connection attempt");
+                }
+                reqSock.connect(target, timeoutMs);
+                if (!this.running || gen != this.loopGen) {
+                    throw new IOException("stale connection attempt");
+                }
                 diag(what + ": connected via requested Wi-Fi " + req);
-                return sock;
+                return reqSock;
             } catch (IOException e) {
                 last = e;
                 if (String.valueOf(e).contains("EPERM")) sawEperm = true;
                 diag(what + ": requested Wi-Fi failed: " + e);
+                if (reqSock != null) {
+                    unregisterConnectingSocket(reqSock);
+                    try { reqSock.close(); } catch (Exception e2) { }
+                }
+                if (!this.running || gen != this.loopGen) throw e;
             }
         }
         // 4. source-address bind to phone's Wi-Fi IP
@@ -425,26 +504,41 @@ public class Direct {
             if (local == null) continue;
             Socket sock = new Socket();
             try {
+                if (!registerConnectingSocket(sock, gen)) {
+                    throw new IOException("stale connection attempt");
+                }
                 sock.bind(new InetSocketAddress(local, 0));
                 sock.connect(target, timeoutMs);
+                if (!this.running || gen != this.loopGen) {
+                    throw new IOException("stale connection attempt");
+                }
                 diag(what + ": connected via source bind " + local);
                 return sock;
             } catch (IOException e) {
                 last = e;
                 diag(what + ": source bind " + local + " failed: " + e);
+                unregisterConnectingSocket(sock);
                 try { sock.close(); } catch (Exception e2) { }
+                if (!this.running || gen != this.loopGen) throw e;
             }
             break;
         }
         // 5. plain socket, resolved address
         Socket sock = new Socket();
         try {
+            if (!registerConnectingSocket(sock, gen)) {
+                throw new IOException("stale connection attempt");
+            }
             sock.connect(target, timeoutMs);
+            if (!this.running || gen != this.loopGen) {
+                throw new IOException("stale connection attempt");
+            }
             diag(what + ": connected via default route");
             return sock;
         } catch (IOException e) {
             last = e;
             diag(what + ": default route failed: " + e);
+            unregisterConnectingSocket(sock);
             try { sock.close(); } catch (Exception e2) { }
         }
         if (sawEperm) {
@@ -635,7 +729,10 @@ public class Direct {
     }
 
     public String bleAddress() {
-        return this.prefs.getString("directBleAddr", "");
+        // v1.32: always uppercase (legacy saved lowercase
+        // addresses must still connect and compare equal).
+        return Logic.normalizeBleAddress(
+                this.prefs.getString("directBleAddr", ""));
     }
 
     public String bleName() {
@@ -1440,23 +1537,21 @@ public class Direct {
                 }
                 int pickIndex = Logic.pickRediscoveredIndex(ids, names, hosts,
                         savedIdBefore, savedNameBefore, savedHostBefore);
-                Found pick = devices.get(Math.max(0, pickIndex));
-                boolean sameDevice = Logic.rediscoveredHostMoved(savedIdBefore, savedNameBefore,
-                        savedHostBefore, pick.id, pick.name, pick.host)
-                        || (!savedHostBefore.isEmpty() && savedHostBefore.equals(pick.host));
-                // Rediscovering a known device: give mDNS a few
-                // seconds for THAT device to appear before settling
-                // for a different one that answered first.
-                if (rediscover && !sameDevice
-                        && (!savedIdBefore.isEmpty() || !savedNameBefore.isEmpty())
-                        && System.currentTimeMillis() - startedAt < 5000L
-                        && System.currentTimeMillis() < deadline) {
+                // v1.32: -1 = only a different node has answered
+                // so far. Never connect to it and never overwrite
+                // the saved identity with it; keep waiting for
+                // the saved device until the deadline.
+                if (pickIndex < 0) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        break;
+                    }
                     if (!this.wifiSearching) {
                         startWifiDiscoveryInternal(false);
                     }
                     sleepQuiet(500L);
                     continue;
                 }
+                Found pick = devices.get(pickIndex);
                 stopWifiDiscovery();
                 if (Logic.rediscoveredHostMoved(savedIdBefore, savedNameBefore,
                         savedHostBefore, pick.id, pick.name, pick.host)) {
@@ -1467,6 +1562,11 @@ public class Direct {
                 // device actually finishes setup.
                 String label = pick.name == null || pick.name.isEmpty() ? pick.host : pick.name;
                 Attempt outcome = tcpAttempt(gen, pick.host, pick.port > 0 ? pick.port : TCP_PORT, label, false, 1, true);
+                // v1.32: save identity only for an accepted pick
+                // (pickIndex >= 0 above: id match, exact host, or
+                // no saved identity). A mismatch never reaches
+                // here, so saved identity cannot be overwritten
+                // by a different node.
                 if (outcome == Attempt.READY_DROPPED) {
                     this.prefs.edit().putString("directTransport", "wifi")
                             .putString("directHost", pick.host)
@@ -1518,8 +1618,14 @@ public class Direct {
             this.found.clear();
         }
         this.bleAutoConnect = false;
+        // v1.32: scan restarts back off (1/2/4/8 s) instead
+        // of hammering startScan every 500 ms into the
+        // platform scan limiter when a scan fails.
+        long scanRestartDelayMs = 1000L;
+        long nextScanRestartAt = 0L;
         if (!this.scanning) {
             startScanInternal(false);
+            nextScanRestartAt = System.currentTimeMillis() + scanRestartDelayMs;
         }
         while (this.running && gen == this.loopGen && !this.haManual) {
             List<Found> devices = foundDevices();
@@ -1544,10 +1650,12 @@ public class Direct {
                 stopScan();
                 Attempt outcome = bleAttemptPersistent(gen,
                         !"Already paired with this phone".equals(pick.detail),
-                        pick.address, pick.name == null ? "" : pick.name);
+                        Logic.normalizeBleAddress(pick.address),
+                        pick.name == null ? "" : pick.name);
                 if (outcome == Attempt.READY_DROPPED) {
                     this.prefs.edit().putString("directTransport", "ble")
-                            .putString("directBleAddr", pick.address)
+                            .putString("directBleAddr",
+                                    Logic.normalizeBleAddress(pick.address))
                             .putString("directBleName", pick.name == null ? "" : pick.name).apply();
                 }
                 return outcome;
@@ -1555,8 +1663,11 @@ public class Direct {
             if (System.currentTimeMillis() >= deadline) {
                 break;
             }
-            if (!this.scanning) {
+            if (!this.scanning
+                    && System.currentTimeMillis() >= nextScanRestartAt) {
                 startScanInternal(false);
+                scanRestartDelayMs = Math.min(scanRestartDelayMs * 2L, 8000L);
+                nextScanRestartAt = System.currentTimeMillis() + scanRestartDelayMs;
             }
             sleepQuiet(500L);
         }
@@ -2033,6 +2144,9 @@ public class Direct {
         this.setupDone = false;
         closeBle();
         closeTcp();
+        // v1.32: cancel any in-flight TCP connect too, so a
+        // stale attempt cannot complete after stop/restart.
+        closeConnectingTcp();
         stopScan();
         stopWifiDiscovery();
     }
@@ -2070,10 +2184,27 @@ public class Direct {
     }
 
     public void lambda$restart$3(int i) throws InterruptedException {
-        for (int i2 = 0; i2 < 60 && loopThreadAlive(i); i2++) {
-            sleepQuiet(200L);
+        // v1.32: retry start() until the old loop has exited
+        // and the new loop is running, bounded at 60 s. The
+        // old code waited 12 s, called start() once, and if
+        // the old loop was still finishing start() refused
+        // and nothing ever retried — the app stayed dead.
+        long deadline = System.currentTimeMillis() + 60000L;
+        while (System.currentTimeMillis() < deadline) {
+            if (userDisconnected() || this.haManual || this.running) {
+                return;
+            }
+            if (loopThreadAlive(i)) {
+                sleepQuiet(200L);
+                continue;
+            }
+            start();
+            if (this.running) {
+                return;
+            }
+            sleepQuiet(500L);
         }
-        start();
+        diag("restart gave up after 60 s waiting for previous loop");
     }
 
     private boolean loopThreadAlive(int i) {
@@ -2095,7 +2226,7 @@ public class Direct {
             this.manualPickPath = "ble";
         }
         this.prefs.edit().putBoolean("directDisconnected", false).apply();
-        SharedPreferences.Editor editorPutString = this.prefs.edit().putString("directTransport", "ble").putString("directBleAddr", str);
+        SharedPreferences.Editor editorPutString = this.prefs.edit().putString("directTransport", "ble").putString("directBleAddr", Logic.normalizeBleAddress(str));
         if (str2 == null) {
             str2 = "";
         }
@@ -2194,7 +2325,12 @@ public class Direct {
         stopScan();
         stopWifiDiscovery();
         this.deviceLabel = str;
-        this.connected = true;
+        // v1.32: timestamps first, connected only after them,
+        // so no observer can see connected with a stale/zero
+        // transportUpAt from a previous attempt. connected is
+        // set below, just before the handshake sends (BLE
+        // writes require it).
+        this.connected = false;
         this.setupDone = false;
         this.nodesRequested = false;
         this.timeSent = false;
@@ -2273,6 +2409,7 @@ public class Direct {
                 this.heartbeatNonce);
         this.link = meshLink;
         this.configId = WANT_CONFIG_ONLY;
+        this.connected = true;
         meshLink.start();
         this.heartbeatNonce = meshLink.nextNonce();
     }
@@ -2321,9 +2458,45 @@ public class Direct {
         thread.start();
     }
 
+    // v1.32: partial wakelock while BLE is connected, so
+    // doze does not stall GATT callbacks/drain mid-session.
+    // Released on transport down and in closeBle teardown.
+    private void acquireBleWakeLock() {
+        try {
+            PowerManager.WakeLock lock = this.bleWakeLock;
+            if (lock == null) {
+                PowerManager pm = (PowerManager)
+                        this.ctx.getSystemService(Context.POWER_SERVICE);
+                if (pm == null) {
+                    return;
+                }
+                lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,
+                        "MeshMessenger:ble");
+                lock.setReferenceCounted(false);
+                this.bleWakeLock = lock;
+            }
+            if (!lock.isHeld()) {
+                lock.acquire();
+            }
+        } catch (Exception e) {
+            diag("BLE wakelock acquire failed: " + e);
+        }
+    }
+
+    private void releaseBleWakeLock() {
+        try {
+            PowerManager.WakeLock lock = this.bleWakeLock;
+            if (lock != null && lock.isHeld()) {
+                lock.release();
+            }
+        } catch (Exception e) {
+        }
+    }
+
     public void onTransportDown(String str) {
         this.connected = false;
         this.setupDone = false;
+        releaseBleWakeLock();
         MeshLink meshLink = this.link;
         if (meshLink != null) {
             this.heartbeatNonce = meshLink.nextNonce();
@@ -2858,6 +3031,12 @@ public class Direct {
     // write lock (official StreamFrameCodec.writeMutex). A stale
     // writer can only close its own socket, never a newer one.
     private boolean tcpWrite(final byte[] bArr, final WriteCallback writeCallback) {
+        // v1.32: oversize payloads are refused here, plainly,
+        // instead of framing bytes the peer drops as desync
+        // (Proto.frameStream also throws over 512).
+        if (bArr == null || bArr.length > Proto.MAX_PACKET) {
+            return false;
+        }
         final OutputStream outputStream = this.tcpOut;
         final Socket socket = this.tcpSocket;
         ExecutorService writer = this.tcpWriter;
@@ -2913,6 +3092,33 @@ public class Direct {
     // byte framer; handshake stall guard 12 s without progress
     // (stage caps 30/60 s); steady state 5 s x 18 silence
     // watchdog. HA keeps its total budget per candidate.
+    // v1.32: handshake stall/cap + HA budget, evaluated at
+    // the top of every read-loop pass and after every read —
+    // not only when a read times out, so a host trickling
+    // non-progress frames cannot hold setup open forever.
+    // Returns the failure kind, or null to keep going.
+    private String tcpHandshakeFailureKind(boolean isHa, long attemptStartMs,
+                                           boolean anyFrame, long now) {
+        if (this.setupDone) {
+            return null;
+        }
+        if (isHa && !anyFrame && now - attemptStartMs >= Logic.HA_NO_FRAME_MS) {
+            return "no-answer";
+        }
+        if (isHa && Logic.haDeadlineExceeded(attemptStartMs, now)) {
+            return anyFrame ? "setup-incomplete" : "no-answer";
+        }
+        MeshLink linkNow = this.link;
+        if (linkNow != null && !linkNow.isComplete()) {
+            boolean stage2 = linkNow.stage() == MeshLink.Stage.NODES;
+            if (Logic.handshakeStalled(linkNow.lastProgressAtMs(),
+                    linkNow.stageStartedAtMs(), now, stage2)) {
+                return anyFrame ? "setup-incomplete" : "no-answer";
+            }
+        }
+        return null;
+    }
+
     private Attempt tcpAttempt(final int gen, String host, int port, String label,
                                boolean isHa, int maxAttempts, boolean pickedFromDiscovery) {
         String currentHost = host;
@@ -2939,22 +3145,44 @@ public class Direct {
                                 Math.max(1L, Logic.haRemainingMs(attemptStartMs, System.currentTimeMillis())))
                         : 12000;
                 socket = connectLan(currentHost, port, connectTimeoutMs,
-                        isHa ? "HA tcp" : "wifi tcp");
-                this.tcpSocket = socket;
-                socketConnected = true;
-                socket.setKeepAlive(true);
-                socket.setTcpNoDelay(true);
+                        isHa ? "HA tcp" : "wifi tcp", gen);
+                // v1.32 stale-connect guard: generation checked
+                // before touching shared state, before wake
+                // bytes and before onTransportUp. A stale
+                // socket is closed and shared state left alone.
+                OutputStream out;
+                synchronized (this) {
+                    if (!this.running || gen != this.loopGen) {
+                        unregisterConnectingSocket(socket);
+                        try { socket.close(); } catch (Exception e) { }
+                        return Attempt.STOPPED;
+                    }
+                    this.tcpSocket = socket;
+                    socketConnected = true;
+                    out = socket.getOutputStream();
+                    this.tcpOut = out;
+                    this.tcpWriter = Executors.newSingleThreadExecutor();
+                    unregisterConnectingSocket(socket);
+                }
+                // Socket options guarded individually (v1.32):
+                // one failing option must not kill the attempt.
+                try { socket.setKeepAlive(true); } catch (Exception e) { }
+                try { socket.setTcpNoDelay(true); } catch (Exception e) { }
                 try {
                     socket.setSoLinger(false, 0);
                 } catch (Exception e) {
                 }
-                OutputStream out = socket.getOutputStream();
-                this.tcpOut = out;
-                this.tcpWriter = Executors.newSingleThreadExecutor();
+                if (!this.running || gen != this.loopGen) {
+                    return Attempt.STOPPED;
+                }
                 // Wake bytes first, flushed, before onConnect —
                 // exactly as the official TCP transport does.
                 out.write(Proto.WAKE_BYTES);
                 out.flush();
+                if (!this.running || gen != this.loopGen
+                        || this.tcpSocket != socket) {
+                    return Attempt.STOPPED;
+                }
                 onTransportUp(label);
                 final Socket heartbeatSocket = socket;
                 Thread thread = new Thread(new Runnable() {
@@ -2970,6 +3198,15 @@ public class Direct {
                 byte[] buf = new byte[1024];
                 int silenceTicks = 0;
                 while (this.running && gen == this.loopGen && this.tcpSocket == socket) {
+                    // v1.32: stall/cap evaluated at loop top,
+                    // every pass — not only on read timeout.
+                    String stallKind = tcpHandshakeFailureKind(isHa,
+                            attemptStartMs, anyFrame, System.currentTimeMillis());
+                    if (stallKind != null) {
+                        deadlineHit = true;
+                        failureKind = stallKind;
+                        break;
+                    }
                     MeshLink meshLink = this.link;
                     boolean complete = meshLink != null && meshLink.isComplete();
                     long waitMs;
@@ -2997,30 +3234,15 @@ public class Direct {
                         read = inputStream.read(buf);
                     } catch (SocketTimeoutException timeout) {
                         long now = System.currentTimeMillis();
-                        if (isHa && !this.setupDone && !anyFrame
-                                && now - attemptStartMs >= Logic.HA_NO_FRAME_MS) {
-                            // Proxy accepted but radio silent: fail
-                            // this candidate in seconds, not 30 s,
-                            // so discovery/direct are not held up.
+                        String timeoutKind = tcpHandshakeFailureKind(isHa,
+                                attemptStartMs, anyFrame, now);
+                        if (timeoutKind != null) {
                             deadlineHit = true;
-                            failureKind = "no-answer";
-                            break;
-                        }
-                        if (isHa && !this.setupDone
-                                && Logic.haDeadlineExceeded(attemptStartMs, now)) {
-                            deadlineHit = true;
-                            failureKind = anyFrame ? "setup-incomplete" : "no-answer";
+                            failureKind = timeoutKind;
                             break;
                         }
                         MeshLink linkNow = this.link;
                         if (linkNow != null && !linkNow.isComplete() && !this.setupDone) {
-                            boolean stage2 = linkNow.stage() == MeshLink.Stage.NODES;
-                            if (Logic.handshakeStalled(linkNow.lastProgressAtMs(),
-                                    linkNow.stageStartedAtMs(), now, stage2)) {
-                                deadlineHit = true;
-                                failureKind = anyFrame ? "setup-incomplete" : "no-answer";
-                                break;
-                            }
                             continue;
                         }
                         // Steady state silence watchdog: 5 s x 18.
@@ -3053,6 +3275,17 @@ public class Direct {
                                     .putInt("haProxyPort", port)
                                     .putBoolean("haProxyAnswered", true).apply();
                         }
+                    }
+                    // v1.32: and again after every read, so a
+                    // trickle of non-progress frames that never
+                    // lets the read time out still hits the
+                    // stall guard / stage cap / HA budget.
+                    String readKind = tcpHandshakeFailureKind(isHa,
+                            attemptStartMs, anyFrame, System.currentTimeMillis());
+                    if (readKind != null) {
+                        deadlineHit = true;
+                        failureKind = readKind;
+                        break;
                     }
                 }
                 if (this.setupDone && !deadlineHit) {
@@ -3125,14 +3358,25 @@ public class Direct {
                             : (isHa ? this.lastHaFailure : this.lastWifiFailure));
                 }
             } finally {
-                if (socket != null && gen == this.loopGen && this.tcpSocket == socket) {
-                    closeTcp();
-                    this.connected = false;
-                    this.setupDone = false;
-                } else if (socket != null) {
-                    try {
-                        socket.close();
-                    } catch (Exception e) {
+                if (socket != null) {
+                    unregisterConnectingSocket(socket);
+                    if (this.tcpSocket == socket) {
+                        // Our socket is still the shared one:
+                        // clear it even if stale, so no writer
+                        // can use a closed socket. Only touch
+                        // connected/setupDone for our generation.
+                        closeTcp();
+                        if (gen == this.loopGen) {
+                            this.connected = false;
+                            this.setupDone = false;
+                        }
+                    } else {
+                        // A newer attempt owns shared state:
+                        // close only our stale socket.
+                        try {
+                            socket.close();
+                        } catch (Exception e) {
+                        }
                     }
                 }
             }
@@ -3262,6 +3506,12 @@ public class Direct {
         this.wifiAutoConnect = autoConnect;
         final int i = this.wifiDiscoveryGen + 1;
         this.wifiDiscoveryGen = i;
+        synchronized (this.resolveQueue) {
+            this.resolveQueue.clear();
+            this.resolving = false;
+            this.resolvingServiceName = null;
+            this.resolvingToken = ++this.resolveTokenSeq;
+        }
         synchronized (this.wifiFound) {
             this.wifiFound.clear();
         }
@@ -3344,6 +3594,12 @@ public class Direct {
             String serviceType;
             if (this.val$gen == Direct.this.wifiDiscoveryGen && (serviceType = nsdServiceInfo.getServiceType()) != null && serviceType.contains(Direct.MDNS_SERVICE_TYPE)) {
                 synchronized (Direct.this.resolveQueue) {
+                    // v1.32: dedupe queued AND in-flight resolves.
+                    if (nsdServiceInfo.getServiceName() != null
+                            && nsdServiceInfo.getServiceName()
+                                    .equals(Direct.this.resolvingServiceName)) {
+                        return;
+                    }
                     Iterator it = Direct.this.resolveQueue.iterator();
                     while (it.hasNext()) {
                         NsdServiceInfo nsdServiceInfo2 = (NsdServiceInfo) it.next();
@@ -3360,6 +3616,25 @@ public class Direct {
         @Override // android.net.nsd.NsdManager.DiscoveryListener
         public void onServiceLost(final NsdServiceInfo nsdServiceInfo) {
             if (this.val$gen == Direct.this.wifiDiscoveryGen) {
+                // v1.32: a lost service leaves the resolve
+                // queue too, and an in-flight resolve for it
+                // is token-invalidated so its late callback
+                // cannot add it back or clear newer state.
+                synchronized (Direct.this.resolveQueue) {
+                    Direct.this.resolveQueue.removeIf(info ->
+                            info.getServiceName() != null
+                                    && info.getServiceName().equals(
+                                            nsdServiceInfo.getServiceName()));
+                    if (nsdServiceInfo.getServiceName() != null
+                            && nsdServiceInfo.getServiceName()
+                                    .equals(Direct.this.resolvingServiceName)) {
+                        Direct.this.resolving = false;
+                        Direct.this.resolvingServiceName = null;
+                        Direct.this.resolvingToken =
+                                ++Direct.this.resolveTokenSeq;
+                    }
+                }
+                Direct.this.pumpResolveQueue(this.val$gen);
                 synchronized (Direct.this.wifiFound) {
                     Direct.this.wifiFound.removeIf(new Predicate() { // from class: com.meshmessenger.app.Direct.AnonymousClass1.1
                         @Override // java.util.function.Predicate
@@ -3392,7 +3667,11 @@ public class Direct {
             synchronized (this.resolveQueue) {
                 if (this.resolving && this.resolvingSinceMs > 0
                         && System.currentTimeMillis() - this.resolvingSinceMs > 10000L) {
+                    // Abandon hung resolve: invalidate its
+                    // token so the late callback is ignored.
                     this.resolving = false;
+                    this.resolvingServiceName = null;
+                    this.resolvingToken = ++this.resolveTokenSeq;
                 }
             }
             pumpResolveQueue(i);
@@ -3405,6 +3684,9 @@ public class Direct {
                         if (Direct.this.resolving && Direct.this.resolvingSinceMs > 0
                                 && System.currentTimeMillis() - Direct.this.resolvingSinceMs > 10000L) {
                             Direct.this.resolving = false;
+                            Direct.this.resolvingServiceName = null;
+                            Direct.this.resolvingToken =
+                                    ++Direct.this.resolveTokenSeq;
                         }
                     }
                     Direct.this.pumpResolveQueue(i);
@@ -3446,7 +3728,10 @@ public class Direct {
 
     public void pumpResolveQueue(int i) {
         synchronized (this.resolveQueue) {
-            if (this.resolving) {
+            // v1.32: one resolve at a time, current discovery
+            // generation only, each with a fresh token.
+            if (this.resolving || i != this.wifiDiscoveryGen
+                    || this.nsdManager == null) {
                 return;
             }
             NsdServiceInfo nsdServiceInfoPoll = this.resolveQueue.poll();
@@ -3455,11 +3740,16 @@ public class Direct {
             }
             this.resolving = true;
             this.resolvingSinceMs = System.currentTimeMillis();
+            this.resolvingServiceName = nsdServiceInfoPoll.getServiceName();
+            int token = ++this.resolveTokenSeq;
+            this.resolvingToken = token;
             try {
-                this.nsdManager.resolveService(nsdServiceInfoPoll, new C0002AnonymousClass2(i));
+                this.nsdManager.resolveService(nsdServiceInfoPoll,
+                        new C0002AnonymousClass2(i, token));
             } catch (Exception e) {
-                synchronized (this.resolveQueue) {
+                if (this.resolvingToken == token) {
                     this.resolving = false;
+                    this.resolvingServiceName = null;
                 }
             }
         }
@@ -3468,17 +3758,32 @@ public class Direct {
     /* renamed from: com.meshmessenger.app.Direct$AnonymousClass2, reason: case insensitive filesystem */
     class C0002AnonymousClass2 implements NsdManager.ResolveListener {
         final int val$gen;
+        final int token;
 
-        C0002AnonymousClass2(int i) {
+        C0002AnonymousClass2(int i, int token) {
             this.val$gen = i;
+            this.token = token;
+        }
+
+        // True only for the current resolve; a stale token's
+        // callback must not clear state, add a device, or
+        // pump the queue into a concurrent resolve.
+        private boolean claimCallback() {
+            synchronized (Direct.this.resolveQueue) {
+                if (this.val$gen != Direct.this.wifiDiscoveryGen
+                        || this.token != Direct.this.resolvingToken
+                        || !Direct.this.resolving) {
+                    return false;
+                }
+                Direct.this.resolving = false;
+                Direct.this.resolvingServiceName = null;
+                return true;
+            }
         }
 
         @Override // android.net.nsd.NsdManager.ResolveListener
         public void onResolveFailed(final NsdServiceInfo nsdServiceInfo, int i) {
-            if (this.val$gen == Direct.this.wifiDiscoveryGen) {
-                synchronized (Direct.this.resolveQueue) {
-                    Direct.this.resolving = false;
-                }
+            if (claimCallback()) {
                 // Official: delay 1 s, move to next queued service,
                 // no retry of the same service in this loop.
                 final int gen = this.val$gen;
@@ -3493,10 +3798,7 @@ public class Direct {
 
         @Override // android.net.nsd.NsdManager.ResolveListener
         public void onServiceResolved(NsdServiceInfo nsdServiceInfo) {
-            if (this.val$gen == Direct.this.wifiDiscoveryGen) {
-                synchronized (Direct.this.resolveQueue) {
-                    Direct.this.resolving = false;
-                }
+            if (claimCallback()) {
                 try {
                     if (this.val$gen == Direct.this.wifiDiscoveryGen && nsdServiceInfo.getHost() != null) {
                         Map<String, byte[]> attributes = nsdServiceInfo.getAttributes();
@@ -3575,6 +3877,8 @@ public class Direct {
         synchronized (this.resolveQueue) {
             this.resolveQueue.clear();
             this.resolving = false;
+            this.resolvingServiceName = null;
+            this.resolvingToken = ++this.resolveTokenSeq;
         }
         synchronized (this.resolveRetried) {
             this.resolveRetried.clear();
@@ -3637,6 +3941,31 @@ public class Direct {
         startScanInternal(autoConnect);
     }
 
+    // v1.32: scan-start limiter (5 per 30 s, official Kable).
+    // Reserve a slot BEFORE clearing the found list, so a
+    // refused scan leaves the previous list on screen.
+    // Returns the reservation time, or 0 if refused.
+    private long reserveScanStart() {
+        synchronized (this.scanStartTimes) {
+            long now = System.currentTimeMillis();
+            this.scanStartTimes.removeIf(t -> now - t > 30000L);
+            if (this.scanStartTimes.size() >= 5) {
+                return 0L;
+            }
+            this.scanStartTimes.add(now);
+            return now;
+        }
+    }
+
+    private void releaseScanStart(long reservation) {
+        if (reservation <= 0L) {
+            return;
+        }
+        synchronized (this.scanStartTimes) {
+            this.scanStartTimes.remove(Long.valueOf(reservation));
+        }
+    }
+
     void startScanInternal(boolean autoConnect) {
         String name;
         if (this.scanning) {
@@ -3658,6 +3987,14 @@ public class Direct {
             notifyListeners();
             return;
         }
+        // Limiter first (v1.32): a refused scan must not
+        // clear the found list sir is looking at.
+        long scanReservation = reserveScanStart();
+        if (scanReservation == 0L) {
+            this.bleDiscoveryStatus = "Bluetooth scan was refused for scanning too often. Wait a few seconds, then tap Search.";
+            notifyListeners();
+            return;
+        }
         stopScan();
         this.bleAutoConnect = autoConnect;
         synchronized (this.found) {
@@ -3672,10 +4009,10 @@ public class Direct {
                     } catch (SecurityException e) {
                         name = null;
                     }
-                    if (isMeshtasticBleName(name) || bluetoothDevice.getAddress().equals(bleAddress())) {
+                    if (isMeshtasticBleName(name) || Logic.normalizeBleAddress(bluetoothDevice.getAddress()).equals(bleAddress())) {
                         Found found = new Found();
                         found.kind = "ble";
-                        found.address = bluetoothDevice.getAddress();
+                        found.address = Logic.normalizeBleAddress(bluetoothDevice.getAddress());
                         if (name == null || name.isEmpty()) {
                             name = "Meshtastic device";
                         }
@@ -3693,6 +4030,7 @@ public class Direct {
         BluetoothLeScanner bluetoothLeScanner = bluetoothAdapterAdapter.getBluetoothLeScanner();
         this.scanner = bluetoothLeScanner;
         if (bluetoothLeScanner == null) {
+            releaseScanStart(scanReservation);
             this.bleDiscoveryStatus = "Bluetooth scanning is not available right now.";
             notifyListeners();
             return;
@@ -3700,18 +4038,8 @@ public class Direct {
         this.scanCallback = new C0003AnonymousClass3();
         try {
             // Official Kable scanner: platform-default ScanSettings
-            // (no setters), service-UUID filter, and a scan-start
-            // limiter of 5 starts per 30 s.
-            synchronized (this.scanStartTimes) {
-                long now = System.currentTimeMillis();
-                this.scanStartTimes.removeIf(t -> now - t > 30000L);
-                if (this.scanStartTimes.size() >= 5) {
-                    this.bleDiscoveryStatus = "Bluetooth scan was refused for scanning too often. Wait a few seconds, then tap Search.";
-                    notifyListeners();
-                    return;
-                }
-                this.scanStartTimes.add(now);
-            }
+            // (no setters), service-UUID filter. Scan-start
+            // limiter slot was reserved above, before clearing.
             this.scanner.startScan(java.util.Collections.singletonList(new ScanFilter.Builder().setServiceUuid(new android.os.ParcelUuid(SERVICE_UUID)).build()), new ScanSettings.Builder().build(), this.scanCallback);
             this.scanning = true;
             this.bleDiscoveryStatus = "Searching for Meshtastic devices nearby…";
@@ -3730,10 +4058,12 @@ public class Direct {
                 }
             }).start();
         } catch (SecurityException e3) {
+            releaseScanStart(scanReservation);
             this.scanning = false;
             this.bleDiscoveryStatus = "Bluetooth permission is not allowed for Mesh Messenger. Allow it in the phone Settings → Apps → Mesh Messenger → Permissions, then scan again.";
             notifyListeners();
         } catch (Exception e4) {
+            releaseScanStart(scanReservation);
             this.scanning = false;
             this.bleDiscoveryStatus = "Bluetooth scan could not start. Try again.";
             notifyListeners();
@@ -3779,7 +4109,7 @@ public class Direct {
                         }
                     }
                     if (z || Direct.isMeshtasticBleName(deviceName)) {
-                        String address = device.getAddress();
+                        String address = Logic.normalizeBleAddress(device.getAddress());
                         synchronized (Direct.this.found) {
                             for (Found found2 : Direct.this.found) {
                                 if (found2.address.equals(address)) {
@@ -3898,7 +4228,10 @@ public class Direct {
             this.pendingBleWrite = null;
             this.pendingBleGatt = null;
             this.drainRetryCount = 0;
+            this.drainRetryScheduled = false;
         }
+        // v1.32: wakelock released on BLE teardown.
+        releaseBleWakeLock();
         if (writeCallback != null) {
             writeCallback.onDone(false);
         }
@@ -4052,23 +4385,40 @@ public class Direct {
     }
 
     public void requestDrain() {
+        requestDrain(this.bleCurrentAttempt);
+    }
+
+    // v1.32 attemptId guard: a drain requested by a previous
+    // BLE attempt (heartbeat thread, retry thread, stale
+    // callback) must not enqueue against, or clear the drain
+    // state of, the current attempt.
+    public void requestDrain(final int attemptId) {
         synchronized (this.bleLock) {
+            if (attemptId != this.bleCurrentAttempt) {
+                return;
+            }
             if (this.drainWanted) {
                 this.drainAgain = true;
             } else {
                 this.drainWanted = true;
-                gattEnqueue(new Runnable() { // from class: com.meshmessenger.app.Direct.15
+                gattEnqueue(new Runnable() {
                     @Override // java.lang.Runnable
                     public final void run() {
-                        Direct.this.drainStep();
+                        Direct.this.drainStep(attemptId);
                     }
                 });
             }
         }
     }
 
-    public void drainStep() {
+    public void drainStep(int attemptId) {
         boolean characteristic;
+        if (attemptId != this.bleCurrentAttempt) {
+            // Stale queued drain: advance the GATT queue past
+            // this op, touch nothing of the current attempt.
+            gattOpDone();
+            return;
+        }
         BluetoothGatt bluetoothGatt = this.gatt;
         BluetoothGattCharacteristic bluetoothGattCharacteristic = this.fromRadioChar;
         if (bluetoothGatt == null || bluetoothGattCharacteristic == null) {
@@ -4089,27 +4439,43 @@ public class Direct {
                 this.drainAgain = false;
             }
             gattOpDone();
-            // v1.16: a transient drain failure used to strand
-            // whatever was waiting in fromRadio until the next
-            // fromNum notify. Retry a few times instead.
-            scheduleDrainRetry(bluetoothGatt, this.bleCurrentAttempt);
+            // Transient drain failure must not strand whatever
+            // is waiting in fromRadio until the next fromNum
+            // notify. Retry (uncapped, v1.32) below.
+            scheduleDrainRetry(bluetoothGatt, attemptId);
         }
     }
 
+    // v1.32: drain retry is uncapped while the attempt is
+    // current (500 ms apart, count reset on a successful
+    // read) — at least until setup completes, a capped retry
+    // could strand the config/node frames forever. One retry
+    // chain at a time; it ends when the attempt ends.
     private void scheduleDrainRetry(final BluetoothGatt gattAtFailure,
                                     final int attemptId) {
-        if (this.drainRetryCount >= 5) {
-            diag("BLE drain retry gave up after 5");
-            return;
+        int retryCount;
+        synchronized (this.bleLock) {
+            if (attemptId != this.bleCurrentAttempt
+                    || this.drainRetryScheduled) {
+                return;
+            }
+            this.drainRetryScheduled = true;
+            retryCount = ++this.drainRetryCount;
         }
-        this.drainRetryCount++;
+        if (retryCount == 1 || retryCount % 20 == 0) {
+            diag("BLE drain retry " + retryCount
+                    + " (setupDone=" + this.setupDone + ")");
+        }
         Thread thread = new Thread(new Runnable() {
             @Override public void run() {
                 sleepQuiet(500L);
+                synchronized (Direct.this.bleLock) {
+                    Direct.this.drainRetryScheduled = false;
+                }
                 if (Direct.this.gatt == gattAtFailure
                         && Direct.this.bleCurrentAttempt == attemptId
-                        && Direct.this.connected) {
-                    Direct.this.requestDrain();
+                        && (Direct.this.connected || !Direct.this.setupDone)) {
+                    Direct.this.requestDrain(attemptId);
                 }
             }
         }, "ble-drain-retry");
@@ -4134,8 +4500,33 @@ public class Direct {
     private Attempt bleAttempt(int gen, boolean advertisementSeen) {
         return bleAttempt(gen, advertisementSeen, bleAddress(), bleName());
     }
+    // v1.32: every BLE attempt starts from a clean slate —
+    // no stale transportUpAt/link/setupDone/connected from a
+    // previous attempt may leak into this one's stall,
+    // heartbeat or ready checks. Heartbeat nonce is kept.
+    private void resetBleAttemptState() {
+        MeshLink oldLink = this.link;
+        if (oldLink != null) {
+            this.heartbeatNonce = oldLink.nextNonce();
+        }
+        this.link = null;
+        this.transportUpAt = 0L;
+        this.setupDone = false;
+        this.connected = false;
+        this.initialDrainDone = false;
+        this.bleConnectedAt = 0L;
+        this.discoverStarted = false;
+        this.bleMtu = 0;
+        this.lastHeartbeatAt = 0L;
+        this.drainRetryCount = 0;
+        synchronized (this.bleLock) {
+            this.drainRetryScheduled = false;
+        }
+    }
+
     private Attempt bleAttempt(int gen, boolean advertisementSeen,
                                String address, String pickedName) {
+        address = Logic.normalizeBleAddress(address);
         BluetoothAdapter adapter = adapter();
         if (address.isEmpty()) {
             setStatus("No Bluetooth device picked yet.");
@@ -4151,11 +4542,7 @@ public class Direct {
             return this.running && gen == this.loopGen ? Attempt.FAILED : Attempt.STOPPED;
         }
         String label = pickedName == null || pickedName.isEmpty() ? "Meshtastic device" : pickedName;
-        this.initialDrainDone = false;
-        this.bleConnectedAt = 0L;
-        this.discoverStarted = false;
-        this.bleMtu = 0;
-        this.lastHeartbeatAt = System.currentTimeMillis();
+        resetBleAttemptState();
         BluetoothDevice device;
         try {
             device = adapter.getRemoteDevice(address);
@@ -4213,6 +4600,8 @@ public class Direct {
     // Official locator scan: address filter, default settings,
     // 5 s per scan. Returns true if a fresh advertisement was seen.
     private boolean locateBleDevice(int gen, String address, boolean bonded) {
+        address = Logic.normalizeBleAddress(address);
+        final String locateAddress = address;
         BluetoothAdapter adapter = adapter();
         if (adapter == null || !hasBlePermission()) {
             return false;
@@ -4222,13 +4611,8 @@ public class Direct {
             if (!this.running || gen != this.loopGen) {
                 return false;
             }
-            synchronized (this.scanStartTimes) {
-                long now = System.currentTimeMillis();
-                this.scanStartTimes.removeIf(t -> now - t > 30000L);
-                if (this.scanStartTimes.size() >= 5) {
-                    return false;
-                }
-                this.scanStartTimes.add(now);
+            if (reserveScanStart() == 0L) {
+                return false;
             }
             BluetoothLeScanner scanner = adapter.getBluetoothLeScanner();
             if (scanner == null) {
@@ -4239,7 +4623,8 @@ public class Direct {
                 @Override public void onScanResult(int type, ScanResult result) {
                     try {
                         if (result.getDevice() != null
-                                && address.equals(result.getDevice().getAddress())) {
+                                && locateAddress.equals(Logic.normalizeBleAddress(
+                                        result.getDevice().getAddress()))) {
                             seen.countDown();
                         }
                     } catch (Exception e) {
@@ -4330,17 +4715,13 @@ public class Direct {
 
     private Attempt bleConnectOnce(int gen, BluetoothDevice device, String label,
                                    boolean autoConnect, long establishDeadline) {
-        this.initialDrainDone = false;
-        this.bleConnectedAt = 0L;
-        this.discoverStarted = false;
-        this.bleMtu = 0;
+        resetBleAttemptState();
         Object doneLock = new Object();
         boolean[] finished = {false};
         HandlerThread handlerThread = new HandlerThread("mesh-ble");
         handlerThread.start();
         Handler handler = new Handler(handlerThread.getLooper());
         this.bleDisconnectLatch = new CountDownLatch(1);
-        this.drainRetryCount = 0;
         final int attemptId = ++this.bleAttemptSeq;
         this.bleCurrentAttempt = attemptId;
         BleCallback callback = new BleCallback(gen, attemptId, doneLock, finished, label);
@@ -4391,19 +4772,34 @@ public class Direct {
                             }
                         }
                         if (this.setupDone) {
-                            if (now - this.lastHeartbeatAt > 30000L) {
-                                this.lastHeartbeatAt = now;
-                                if (meshLink != null) {
-                                    meshLink.sendHeartbeat();
-                                    this.heartbeatNonce = meshLink.nextNonce();
-                                    // Official: drain 200 ms after heartbeat.
-                                    new Thread(new Runnable() {
-                                        @Override public void run() {
-                                            Direct.this.sleepQuiet(200L);
-                                            Direct.this.requestDrain();
-                                        }
-                                    }).start();
+                            if (now - this.lastHeartbeatAt > 30000L
+                                    && meshLink != null) {
+                                // v1.32: heartbeat timestamp only
+                                // on a successful send; a failed
+                                // send retries next pass instead
+                                // of looking alive for 30 s.
+                                boolean sent = meshLink.sendHeartbeat();
+                                this.heartbeatNonce = meshLink.nextNonce();
+                                if (sent) {
+                                    this.lastHeartbeatAt = now;
                                 }
+                                // Official: drain 200 ms after
+                                // heartbeat, attempt-guarded.
+                                final int heartbeatAttempt = attemptId;
+                                final BluetoothGatt heartbeatGatt = this.gatt;
+                                new Thread(new Runnable() {
+                                    @Override public void run() {
+                                        Direct.this.sleepQuiet(200L);
+                                        if (Direct.this.bleCurrentAttempt
+                                                == heartbeatAttempt
+                                                && Direct.this.gatt
+                                                        == heartbeatGatt
+                                                && Direct.this.connected) {
+                                            Direct.this.requestDrain(
+                                                    heartbeatAttempt);
+                                        }
+                                    }
+                                }).start();
                             }
                             if (now - this.lastFromRadioAt > 60000) {
                                 onTransportDown("Device went quiet. Searching again…");
@@ -4600,6 +4996,7 @@ public class Direct {
 
         private void subscribeFromNum(BluetoothGatt bluetoothGatt) {
             if (stale(bluetoothGatt) || Direct.this.fromNumChar == null) {
+                Direct.this.gattOpDone();
                 return;
             }
             if (!subscribe(bluetoothGatt, Direct.this.fromNumChar)) {
@@ -4624,8 +5021,8 @@ public class Direct {
             if (stale(bluetoothGatt) || Direct.this.connected) {
                 return;
             }
-            Direct.this.connected = true;
-            Direct.this.bleConnectedAt = System.currentTimeMillis();
+            // v1.32: connected is set inside onTransportUp,
+            // after its timestamps — not here before them.
             Direct.this.deviceLabel = this.val$label;
             try {
                 // Official: HIGH priority now, BALANCED after 30 s.
@@ -4648,12 +5045,15 @@ public class Direct {
             // Initial drain trigger + onConnect handshake, as the
             // official profile does; want_config does not wait for
             // an empty drain.
-            Direct.this.requestDrain();
+            Direct.this.requestDrain(this.attemptId);
             Direct.this.onTransportUp(this.val$label);
+            Direct.this.bleConnectedAt = System.currentTimeMillis();
+            Direct.this.acquireBleWakeLock();
             if (Direct.this.logRadioChar != null) {
                 Direct.this.gattEnqueue(new Runnable() {
                     @Override public void run() {
                         if (stale(bluetoothGatt) || Direct.this.logRadioChar == null) {
+                            Direct.this.gattOpDone();
                             return;
                         }
                         boolean started = subscribe(bluetoothGatt, Direct.this.logRadioChar);
@@ -4692,7 +5092,7 @@ public class Direct {
                                             BluetoothGattCharacteristic characteristic,
                                             byte[] value) {
             if (!stale(bluetoothGatt) && Direct.FROMNUM_UUID.equals(characteristic.getUuid())) {
-                Direct.this.requestDrain();
+                Direct.this.requestDrain(this.attemptId);
             }
         }
 
@@ -4700,7 +5100,7 @@ public class Direct {
         public void onCharacteristicChanged(BluetoothGatt bluetoothGatt,
                                             BluetoothGattCharacteristic characteristic) {
             if (!stale(bluetoothGatt) && Direct.FROMNUM_UUID.equals(characteristic.getUuid())) {
-                Direct.this.requestDrain();
+                Direct.this.requestDrain(this.attemptId);
             }
         }
 
@@ -4755,7 +5155,7 @@ public class Direct {
                 Direct.this.initialDrainDone = true;
                 Direct.this.gattOpDone();
                 if (again) {
-                    Direct.this.requestDrain();
+                    Direct.this.requestDrain(this.attemptId);
                 }
                 return;
             }
@@ -4766,7 +5166,7 @@ public class Direct {
             }
             Direct.this.gattEnqueue(new Runnable() {
                 @Override public void run() {
-                    Direct.this.drainStep();
+                    Direct.this.drainStep(BleCallback.this.attemptId);
                 }
             });
         }
@@ -4790,8 +5190,14 @@ public class Direct {
             }
             if (status == 5 || status == 15) {
                 Direct.this.setStatus("Device wants pairing first. Pair with it in the phone Bluetooth settings (enter the PIN it shows), then reconnect.");
+                // v1.32: write error also triggers drain /
+                // failure counting, not only success.
+                Direct.this.scheduleDrainRetry(bluetoothGatt, this.attemptId);
             } else if (status == 0) {
-                Direct.this.requestDrain();
+                Direct.this.requestDrain(this.attemptId);
+            } else {
+                Direct.this.diag("BLE write error status=" + status);
+                Direct.this.scheduleDrainRetry(bluetoothGatt, this.attemptId);
             }
         }
     }

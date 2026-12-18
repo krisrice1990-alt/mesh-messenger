@@ -797,6 +797,13 @@ public final class Proto {
     }
 
     public static byte[] frameStream(byte[] bArr) {
+        // v1.32: the stream framer rejects payloads over
+        // MAX_PACKET (512) as lost sync, so framing one would
+        // send bytes the peer can only drop/desync on. Refuse.
+        if (bArr == null || bArr.length > MAX_PACKET) {
+            throw new IllegalArgumentException(
+                    "stream frame payload over " + MAX_PACKET + " bytes");
+        }
         byte[] bArr2 = new byte[bArr.length + 4];
         bArr2[0] = -108;
         bArr2[1] = -61;

@@ -231,13 +231,16 @@ public final class UnitChecks {
                 Logic.pickRediscoveredIndex(new String[]{"other", "a1b2-id"},
                         new String[]{"Other", "a1b2"}, new String[]{"192.168.1.60", "192.168.1.99"},
                         "a1b2-id", "a1b2", "192.168.1.50") == 1);
-        check("rediscovery picks same device by name, else first found",
+        // v1.32: a saved identity must never settle for a
+        // different node (name match / first found no longer
+        // overrides a saved id/host).
+        check("rediscovery saved identity rejects different node",
                 Logic.pickRediscoveredIndex(new String[]{"", ""},
                         new String[]{"Other", "a1b2"}, new String[]{"192.168.1.60", "192.168.1.99"},
-                        "", "a1b2", "192.168.1.50") == 1
+                        "", "a1b2", "192.168.1.50") == -1
                         && Logic.pickRediscoveredIndex(new String[]{"x"},
                                 new String[]{"Other"}, new String[]{"192.168.1.60"},
-                                "a1b2-id", "a1b2", "192.168.1.50") == 0
+                                "a1b2-id", "a1b2", "192.168.1.50") == -1
                         && Logic.pickRediscoveredIndex(new String[0], new String[0], new String[0],
                                 "a1b2-id", "a1b2", "192.168.1.50") == -1);
         check("stale host update only for same device at new host",
@@ -378,14 +381,14 @@ public final class UnitChecks {
         java.util.List<Logic.HostPort> plan = new java.util.ArrayList();
         check("HA plan saved then discovery deduped",
                 Logic.addHaCandidate(plan, "192.168.1.50", 4403)
-                && Logic.addHaCandidate(plan, "192.168.1.50", 4403)
-                && !Logic.addHaCandidate(plan, "192.168.1.50", 4403)
+                && Logic.addHaCandidate(plan, "192.168.1.60", 4403)
+                && !Logic.addHaCandidate(plan, "192.168.1.60", 4403)
                 && Logic.addHaCandidate(plan, "homeassistant.local", 4403)
                 && !Logic.addHaCandidate(plan, "HOMEASSISTANT.LOCAL", 4403)
                 && !Logic.addHaCandidate(plan, "", 4403)
                 && plan.size() == 3
                 && "192.168.1.50".equals(plan.get(0).host)
-                && "192.168.1.50".equals(plan.get(1).host));
+                && "192.168.1.60".equals(plan.get(1).host));
         java.util.List<String> scan24 = Logic.subnetScanHosts("192.168.1.20", 24);
         check("subnet scan /24 excludes phone/network/broadcast",
                 scan24.size() == 253 && scan24.contains("192.168.1.50")
@@ -480,7 +483,7 @@ public final class UnitChecks {
         byte[] ipb = Logic.ipv4Bytes("192.168.1.51");
         check("ipv4Bytes literal, no DNS",
                 (ipb[0] & 0xFF) == 192 && (ipb[1] & 0xFF) == 168
-                && ipb[2] == 1 && ipb[3] == 13);
+                && ipb[2] == 1 && ipb[3] == 51);
 
         // v1.22 separate chats like integration: filing + node DB parse
         check("separate chat filing channel/dm/self-echo/other",
@@ -602,6 +605,131 @@ public final class UnitChecks {
                 && "Nov 14".equals(Logic.listTimeLabel(1700000000L,
                         1700000000L + 30L * 86400L,
                         java.util.TimeZone.getTimeZone("UTC"))));
+
+        // ---- v1.32 direct Wi-Fi/BLE audit fixes ----
+        check("rediscovery id match required when both ids known",
+                Logic.pickRediscoveredIndex(new String[]{"other-id"},
+                        new String[]{"a1b2"}, new String[]{"192.168.1.50"},
+                        "a1b2-id", "a1b2", "192.168.1.50") == -1
+                        && Logic.pickRediscoveredIndex(
+                                new String[]{"other-id", "a1b2-id"},
+                                new String[]{"Other", "a1b2"},
+                                new String[]{"192.168.1.50", "192.168.1.99"},
+                                "a1b2-id", "a1b2", "192.168.1.50") == 1);
+        check("rediscovery exact host when candidate id unknown",
+                Logic.pickRediscoveredIndex(new String[]{"", "other-id"},
+                        new String[]{"a1b2", "Other"},
+                        new String[]{"192.168.1.50", "192.168.1.60"},
+                        "a1b2-id", "a1b2", "192.168.1.50") == 0
+                        && Logic.pickRediscoveredIndex(new String[]{""},
+                                new String[]{"a1b2"},
+                                new String[]{"192.168.1.99"},
+                                "a1b2-id", "a1b2", "192.168.1.50") == -1);
+        check("rediscovery exact host only with saved host",
+                Logic.pickRediscoveredIndex(new String[]{"x", "y"},
+                        new String[]{"Other", "a1b2"},
+                        new String[]{"192.168.1.60", "192.168.1.50"},
+                        "", "a1b2", "192.168.1.50") == 1
+                        && Logic.pickRediscoveredIndex(new String[]{"y"},
+                                new String[]{"a1b2"},
+                                new String[]{"192.168.1.99"},
+                                "", "a1b2", "192.168.1.50") == -1);
+        check("rediscovery first only with no saved identity",
+                Logic.pickRediscoveredIndex(new String[]{"x", "y"},
+                        new String[]{"Other", "a1b2"},
+                        new String[]{"192.168.1.60", "192.168.1.99"},
+                        "", "", "") == 0
+                        && Logic.pickRediscoveredIndex(new String[]{"x"},
+                                new String[]{"a1b2"},
+                                new String[]{"192.168.1.60"},
+                                null, null, null) == 0);
+        check("rediscovery name-only identity exact name",
+                Logic.pickRediscoveredIndex(new String[]{"", ""},
+                        new String[]{"Other", "a1b2"},
+                        new String[]{"192.168.1.60", "192.168.1.99"},
+                        "", "a1b2", "") == 1
+                        && Logic.pickRediscoveredIndex(new String[]{""},
+                                new String[]{"Other"},
+                                new String[]{"192.168.1.60"},
+                                "", "a1b2", "") == -1);
+        boolean frame512ok = Proto.frameStream(new byte[512]).length == 516;
+        boolean frame513rejected = false;
+        try {
+            Proto.frameStream(new byte[513]);
+        } catch (IllegalArgumentException e) {
+            frame513rejected = true;
+        }
+        boolean frameNullRejected = false;
+        try {
+            Proto.frameStream(null);
+        } catch (IllegalArgumentException e) {
+            frameNullRejected = true;
+        }
+        check("frameStream accepts 512 rejects over 512",
+                frame512ok && frame513rejected && frameNullRejected);
+        check("handshake progress only accepted stage frames",
+                MeshLink.isAcceptedStageFrame(3, 0, false, MeshLink.Stage.CONFIG)
+                && MeshLink.isAcceptedStageFrame(5, 0, false, MeshLink.Stage.CONFIG)
+                && MeshLink.isAcceptedStageFrame(10, 0, false, MeshLink.Stage.CONFIG)
+                && MeshLink.isAcceptedStageFrame(13, 0, false, MeshLink.Stage.CONFIG)
+                && MeshLink.isAcceptedStageFrame(7, 69420, false, MeshLink.Stage.CONFIG)
+                && !MeshLink.isAcceptedStageFrame(7, 69421, false, MeshLink.Stage.CONFIG)
+                && !MeshLink.isAcceptedStageFrame(2, 0, false, MeshLink.Stage.CONFIG)
+                && !MeshLink.isAcceptedStageFrame(11, 0, false, MeshLink.Stage.CONFIG)
+                && !MeshLink.isAcceptedStageFrame(4, 0, false, MeshLink.Stage.CONFIG)
+                && MeshLink.isAcceptedStageFrame(4, 0, false, MeshLink.Stage.NODES)
+                && MeshLink.isAcceptedStageFrame(7, 69421, false, MeshLink.Stage.NODES)
+                && !MeshLink.isAcceptedStageFrame(7, 69420, false, MeshLink.Stage.NODES)
+                && !MeshLink.isAcceptedStageFrame(2, 0, false, MeshLink.Stage.NODES)
+                && MeshLink.isAcceptedStageFrame(8, 0, true, MeshLink.Stage.NODES)
+                && !MeshLink.isAcceptedStageFrame(8, 0, false, MeshLink.Stage.NODES)
+                && !MeshLink.isAcceptedStageFrame(3, 0, false, MeshLink.Stage.IDLE)
+                && !MeshLink.isAcceptedStageFrame(3, 0, false, MeshLink.Stage.COMPLETE));
+        // Live MeshLink: mesh packet + wrong complete do not
+        // move lastProgress; an accepted stage frame does.
+        final java.util.List<byte[]> sent32 = new java.util.ArrayList();
+        MeshLink link32 = new MeshLink(
+                new MeshLink.Sender() {
+                    @Override public boolean send(byte[] toRadio) {
+                        sent32.add(toRadio);
+                        return true;
+                    }
+                },
+                new MeshLink.Sleeper() {
+                    @Override public void sleep(long ms) {
+                    }
+                },
+                new MeshLink.Listener() {
+                    @Override public void onReady() {
+                    }
+                    @Override public void onNodesComplete() {
+                    }
+                    @Override public void onRestarting() {
+                    }
+                }, 2);
+        link32.start();
+        long progressAtStart = link32.lastProgressAtMs();
+        link32.handleFrame(new Proto.Writer().messageField(2,
+                new Proto.Writer().fixed32Field(1, 123).toBytes()).toBytes());
+        link32.handleFrame(new Proto.Writer().varintField(7, 99999).toBytes());
+        check("mesh packet/wrong complete are not handshake progress",
+                link32.lastProgressAtMs() == progressAtStart
+                        && link32.stage() == MeshLink.Stage.CONFIG);
+        try {
+            Thread.sleep(5L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        link32.handleFrame(new Proto.Writer().messageField(3,
+                new Proto.Writer().varintField(1, 0x11223344L).toBytes()).toBytes());
+        check("accepted stage frame is handshake progress",
+                link32.lastProgressAtMs() > progressAtStart);
+        check("BLE address normalized uppercase",
+                "AA:BB:CC:DD:EE:FF".equals(
+                        Logic.normalizeBleAddress(" aa:bb:cc:dd:ee:ff "))
+                        && "".equals(Logic.normalizeBleAddress(null))
+                        && "".equals(Logic.normalizeBleAddress("  ")));
+
 
         System.out.println("ALL " + passed + " UNIT CHECKS PASSED");
     }

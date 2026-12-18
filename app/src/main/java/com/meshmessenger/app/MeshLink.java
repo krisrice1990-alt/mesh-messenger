@@ -160,6 +160,34 @@ public final class MeshLink {
         return sender.send(Proto.encodeHeartbeat(nonce));
     }
 
+    // v1.32: only frames accepted for the current handshake
+    // stage count as progress for the stall guard. Mesh
+    // packets (kind 2), queue status, wrong-stage
+    // config_complete and other traffic must not re-arm the
+    // stall timer while setup is stuck. Stage 1 accepts
+    // my_info (3), config (5), channel (10), metadata (13)
+    // and its config_complete; stage 2 accepts node_info (4)
+    // and its config_complete; rebooted is accepted in any
+    // live stage (it restarts the handshake).
+    public static boolean isAcceptedStageFrame(int kind, int configCompleteId,
+                                               boolean rebooted, Stage stage) {
+        if (stage == null || stage == Stage.IDLE) {
+            return false;
+        }
+        if (kind == 8 && rebooted) {
+            return true;
+        }
+        if (stage == Stage.CONFIG) {
+            return kind == 3 || kind == 5 || kind == 10 || kind == 13
+                    || (kind == 7 && configCompleteId == WANT_CONFIG_ONLY);
+        }
+        if (stage == Stage.NODES) {
+            return kind == 4
+                    || (kind == 7 && configCompleteId == WANT_NODES_ONLY);
+        }
+        return false;
+    }
+
     // Feed one FromRadio frame. Returns the parsed frame so the
     // caller can process data (packets, nodes, channels); handshake
     // transitions are handled here.
@@ -169,7 +197,10 @@ public final class MeshLink {
         boolean ready = false;
         boolean nodesDone = false;
         synchronized (this) {
-            lastProgressAtMs = System.currentTimeMillis();
+            if (isAcceptedStageFrame(parsed.kind, parsed.configCompleteId,
+                    parsed.rebooted, stage)) {
+                lastProgressAtMs = System.currentTimeMillis();
+            }
             if (parsed.kind == 8 && parsed.rebooted && stage != Stage.IDLE) {
                 restart = true;
             } else if (parsed.kind == 7 && parsed.configCompleteId == WANT_CONFIG_ONLY
