@@ -31,6 +31,10 @@ Requirements: JDK 17 and Android SDK platform 34 / build-tools 34.0.0, with `AND
 - History in the app is what the phone itself has seen through the proxy; there is no backfill from Home Assistant.
 - Map tiles need internet once to cache; markers still plot offline.
 
+## Support
+
+If Mesh Messenger is useful to you, you can support development via PayPal: [paypal.me/ricearoni420](https://paypal.me/ricearoni420)
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
