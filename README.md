@@ -27,8 +27,12 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
   admin/head gives you offline; paste the bundle in the app
   (Settings → Locked groups). That bundle is your whole
   credential. Whole messages cap at 304 bytes and split into
-  parts automatically on the private transport channel you pick
-  in the app. A relay that is not signed by the server is dropped
+  parts automatically on the group's channel — the bundle carries
+  the channel slot (your body's channel, assigned by the top
+  admin), the app shows it as "Channel N" and sends on that slot.
+  Your node must have that channel name/key in that slot; if your
+  body moves channel, ask for a fresh bundle and load the new
+  channel on your node. A relay that is not signed by the server is dropped
   and never shown. Internet/Starlink is backup backhaul only for
   a node segment that drops off the mesh — the app never uses it.
 - **Private chat.** An admin/head creates it and gives both
@@ -42,7 +46,12 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
 
-## Version 1.30
+## Version 1.31
+
+Channel assignment: each locked group carries its body's channel
+slot from its bundle, shown as "Channel N"; several groups can
+share one channel, another set uses another. Old bundles without
+a channel default to slot 1.
 
 MLG2 signed relay: the app verifies the server's Ed25519 signature
 on every relayed locked message and drops forged/unsigned relays

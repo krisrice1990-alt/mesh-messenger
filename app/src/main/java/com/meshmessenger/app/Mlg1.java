@@ -346,6 +346,9 @@ public final class Mlg1 {
         public String memberName = "";
         public byte[] memberSecret;
         public byte[] serverPublicKey;
+        // Private transport slot this group rides (body channel).
+        // Old bundles without it default to slot 1.
+        public int channelSlot = 1;
     }
 
     // Validates a pasted provisioning bundle. Returns null and fills
@@ -365,6 +368,13 @@ public final class Mlg1 {
         b.epoch = (int) JsonMini.jsonLong(s, "epoch", 0);
         b.memberId = (int) JsonMini.jsonLong(s, "member_id", 0);
         b.memberName = JsonMini.jsonString(s, "member_name");
+        long slot = JsonMini.jsonLong(s, "channel_slot", 1);
+        if (slot < 0 || slot > 7) {
+            error[0] = "That bundle's channel slot is damaged. "
+                    + "Ask for a fresh bundle.";
+            return null;
+        }
+        b.channelSlot = (int) slot;
         try {
             b.groupKey = Base64.getDecoder().decode(
                     JsonMini.jsonString(s, "group_key"));

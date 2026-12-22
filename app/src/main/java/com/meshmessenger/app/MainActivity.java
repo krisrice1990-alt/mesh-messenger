@@ -2598,7 +2598,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         LockedStore store = LockedStore.get(this);
         synchronized (store) {
             LockedBook book = store.book();
-            if (book.pending.isEmpty() || book.transportChannel < 0
+            if (book.pending.isEmpty()
                     || !this.direct.latchedConnected()) {
                 return;
             }
@@ -2606,7 +2606,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             for (LockedBook.Pending pending
                     : new java.util.ArrayList<>(book.pending)) {
                 if (this.direct.sendLockedEnvelope(
-                        pending.envelope, book.transportChannel)) {
+                        pending.envelope, pending.channelSlot)) {
                     book.markPendingSent(pending);
                     changed = true;
                 }
@@ -2903,46 +2903,14 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 + "here. Each one needs its provisioning bundle from "
                 + "the admin — paste it below. Keys stay locked on "
                 + "this phone and are never shown. Locked messages "
-                + "travel on the private transport channel you pick "
-                + "below; public and emergency stay plain.", 14, MUTED, false);
+                + "travel on their body's channel (shown with each "
+                + "group, from its bundle); public and emergency "
+                + "stay plain. Your node must have that channel "
+                + "name/key in that slot.", 14, MUTED, false);
         lockedNote.setPadding(0, 0, 0, dp(12));
         lockedCard.addView(lockedNote);
-        lockedCard.addView(label("Private transport channel slot (0-7)",
-                13, MUTED, true));
-        final EditText transportField = field("Channel slot, for example 1",
-                book.transportChannel < 0 ? ""
-                        : String.valueOf(book.transportChannel), false);
-        transportField.setInputType(2);
-        transportField.setContentDescription(
-                "Private transport channel slot");
-        lockedCard.addView(transportField);
         final TextView lockedStatus = label("", 14, TEXT, false);
         lockedStatus.setPadding(0, dp(4), 0, dp(10));
-        Button transportButton = plainButton("Save transport channel");
-        transportButton.setLayoutParams(
-                new LinearLayout.LayoutParams(-1, -2));
-        transportButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                try {
-                    int slot = Integer.parseInt(
-                            transportField.getText().toString().trim());
-                    if (slot < 0 || slot > 7) {
-                        throw new NumberFormatException();
-                    }
-                    synchronized (lockedStore) {
-                        book.transportChannel = slot;
-                        lockedStore.save();
-                    }
-                    lockedStatus.setText("Transport channel saved: slot "
-                            + slot + ". Locked messages will use it.");
-                    MainActivity.this.flushLockedPending();
-                } catch (NumberFormatException e) {
-                    lockedStatus.setText(
-                            "Type a channel slot from 0 to 7.");
-                }
-            }
-        });
-        lockedCard.addView(transportButton);
         lockedCard.addView(label("Provisioning bundle — paste it here", 15, TEXT, true));
         final EditText bundleField = field("Paste the bundle here", "", false);
         bundleField.setSingleLine(false);
@@ -2987,8 +2955,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
         for (final LockedBook.Group group : book.groups.values()) {
             Button groupButton = group.tagHex.equals(this.selectedLockedTag)
-                    ? primaryButton("🔒 " + group.name)
-                    : plainButton("🔒 " + group.name);
+                    ? primaryButton("🔒 " + group.name
+                            + " — Channel " + group.channelSlot)
+                    : plainButton("🔒 " + group.name
+                            + " — Channel " + group.channelSlot);
             LinearLayout.LayoutParams gp =
                     new LinearLayout.LayoutParams(-1, -2);
             gp.topMargin = dp(8);
@@ -3004,7 +2974,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         final LockedBook.Group selected =
                 book.groups.get(this.selectedLockedTag);
         if (selected != null) {
-            TextView groupTitle = label("🔒 " + selected.name, 17, TEXT, true);
+            TextView groupTitle = label("🔒 " + selected.name
+                    + " — Channel " + selected.channelSlot, 17, TEXT, true);
             groupTitle.setPadding(0, dp(16), 0, dp(4));
             lockedCard.addView(groupTitle);
             if (!selected.notice.isEmpty()) {
@@ -3083,11 +3054,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             sendLocked.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     String text = composer.getText().toString();
-                    if (book.transportChannel < 0) {
-                        lockedStatus.setText("Pick the private transport "
-                                + "channel slot above first, then send.");
-                        return;
-                    }
                     try {
                         synchronized (lockedStore) {
                             book.sealOutgoing(selected, text,
@@ -3286,7 +3252,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.30\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.31\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);

@@ -164,12 +164,25 @@ public final class LockedChecks {
                         "\"AAAA\""), error) == null);
         check("bundle error carries no secret",
                 !error[0].contains("ICEi"));
+        check("old bundle without channel defaults slot 1",
+                bundle.channelSlot == 1);
+        Mlg1.Bundle slotBundle = Mlg1.parseBundle(bundleJson.replace(
+                "\"member_secret\"",
+                "\"channel_slot\":2,\"member_secret\""), error);
+        check("bundle channel slot parsed",
+                slotBundle != null && slotBundle.channelSlot == 2);
+        check("bundle bad channel slot rejected",
+                Mlg1.parseBundle(bundleJson.replace(
+                        "\"member_secret\"",
+                        "\"channel_slot\":9,\"member_secret\""),
+                        error) == null);
 
         // Book: long outgoing splits, counters persist, forged
         // relay dropped with counter+notice, parts reassemble.
         LockedBook book = new LockedBook();
-        LockedBook.Group group = book.importBundle(bundle);
-        book.transportChannel = 1;
+        LockedBook.Group group = book.importBundle(slotBundle);
+        check("import stores group channel slot",
+                group.channelSlot == 2);
         java.util.List<LockedBook.Pending> pending = book.sealOutgoing(
                 group, repeat("y", 250), 1700000100L);
         check("long outgoing splits into pending parts",
@@ -178,6 +191,10 @@ public final class LockedChecks {
                 && group.messages.size() == 1);
         String saved = book.serialize();
         LockedBook restored = LockedBook.deserialize(saved);
+        check("pending parts carry group channel slot",
+                pending.get(0).channelSlot == 2
+                && restored.pending.get(0).channelSlot == 2
+                && restored.groups.get("a1b2c3d4").channelSlot == 2);
         check("pending parts + server key persist",
                 restored.pending.size() == 3
                 && Arrays.equals(restored.serverPublicKey, serverPub)
@@ -249,6 +266,11 @@ public final class LockedChecks {
                     && main.contains("Add locked group from bundle"));
             check("mesh-only wording present",
                     main.contains("Meshtastic mesh only"));
+            check("group channel shown plainly",
+                    main.contains("\" — Channel \" + group.channelSlot")
+                    && main.contains("pending.channelSlot"));
+            check("no single transport picker left",
+                    !main.contains("Save transport channel"));
         } catch (java.io.IOException e) {
             throw new AssertionError("source grep failed: " + e);
         }

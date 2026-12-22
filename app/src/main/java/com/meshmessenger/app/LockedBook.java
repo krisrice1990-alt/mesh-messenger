@@ -31,6 +31,10 @@ public final class LockedBook {
         public String memberName = "";
         public byte[] memberSecret;
         public byte[] serverPublicKey;
+        // Body channel slot from the bundle; uplinks for this
+        // group go out on this slot.  Old groups default to the
+        // old single transport slot (see deserialize).
+        public int channelSlot = 1;
         public long nextCounter = 1;
         public long maxSeenDownlink = 0;
         public final List<Long> seenDownlinks = new ArrayList<>();
@@ -41,6 +45,7 @@ public final class LockedBook {
 
     public static final class Pending {
         public String tagHex = "";
+        public int channelSlot = 1;
         public String envelope = "";
         public String text = "";
         public long ts;
@@ -133,8 +138,9 @@ public final class LockedBook {
 
     public final Map<String, Group> groups = new LinkedHashMap<>();
     public final List<Pending> pending = new ArrayList<>();
-    // Private transport channel slot on the connected radio.
-    // -1 = not picked yet (blank default, no baked channel).
+    // Legacy single transport slot (pre channel-assignment).
+    // Kept only to migrate old groups; new groups carry their
+    // own slot from their bundle.
     public int transportChannel = -1;
 
     public Group importBundle(Mlg1.Bundle b) {
@@ -151,6 +157,7 @@ public final class LockedBook {
         g.memberName = b.memberName;
         g.memberSecret = b.memberSecret;
         g.serverPublicKey = b.serverPublicKey;
+        g.channelSlot = b.channelSlot;
         this.serverPublicKey = b.serverPublicKey;
         g.notice = "";
         if (!b.memberName.isEmpty()) {
@@ -196,6 +203,7 @@ public final class LockedBook {
         for (String envelope : envelopes) {
             Pending p = new Pending();
             p.tagHex = g.tagHex;
+            p.channelSlot = g.channelSlot;
             p.envelope = envelope;
             p.text = text;
             p.ts = nowSeconds;
@@ -357,6 +365,7 @@ public final class LockedBook {
                     .append("\",\"name\":\"")
                     .append(JsonMini.jsonEscape(g.name))
                     .append("\",\"epoch\":").append(g.epoch)
+                    .append(",\"channel_slot\":").append(g.channelSlot)
                     .append(",\"group_key\":\"")
                     .append(Base64.getEncoder().encodeToString(g.groupKey))
                     .append("\",\"member_id\":").append(g.memberId)
@@ -413,7 +422,9 @@ public final class LockedBook {
             }
             firstPending = false;
             out.append("{\"tag\":\"").append(p.tagHex)
-                    .append("\",\"ts\":").append(p.ts)
+                    .append("\",\"channel_slot\":").append(p.channelSlot)
+                    .append(",\"message_id\":").append(p.messageId)
+                    .append(",\"ts\":").append(p.ts)
                     .append(",\"envelope\":\"")
                     .append(JsonMini.jsonEscape(p.envelope))
                     .append("\",\"text\":\"")
@@ -456,6 +467,11 @@ public final class LockedBook {
                 g.tagHex = JsonMini.jsonString(obj, "tag");
                 g.name = JsonMini.jsonString(obj, "name");
                 g.epoch = (int) JsonMini.jsonLong(obj, "epoch", 0);
+                long slot = JsonMini.jsonLong(obj, "channel_slot", -1);
+                g.channelSlot = slot >= 0 && slot <= 7 ? (int) slot
+                        : (book.transportChannel >= 0
+                                && book.transportChannel <= 7
+                                ? book.transportChannel : 1);
                 g.groupKey = Base64.getDecoder().decode(
                         JsonMini.jsonString(obj, "group_key"));
                 g.memberId = (int) JsonMini.jsonLong(
@@ -528,6 +544,12 @@ public final class LockedBook {
                         json.substring(pendingAt), "\"envelope\"")) {
                     Pending p = new Pending();
                     p.tagHex = JsonMini.jsonString(obj, "tag");
+                    long pslot = JsonMini.jsonLong(
+                            obj, "channel_slot", -1);
+                    LockedBook.Group pg = book.groups.get(p.tagHex);
+                    p.channelSlot = pslot >= 0 && pslot <= 7
+                            ? (int) pslot
+                            : (pg != null ? pg.channelSlot : 1);
                     p.ts = JsonMini.jsonLong(obj, "ts", 0);
                     p.messageId = JsonMini.jsonLong(
                             obj, "message_id", 0);
