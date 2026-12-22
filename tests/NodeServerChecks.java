@@ -374,6 +374,196 @@ public final class NodeServerChecks {
                 " p@ss word! ".equals(NodeServerLogic.jsonString(
                         resetBody, "new_password")));
 
+        // ---- email verification + username wording (v1.28) ----
+        // Integration contract: dispatch.py verify_email {token};
+        // set_my_contact returns account + email_verification_sent.
+        check("verify email action shape, token trimmed",
+                NodeServerLogic.wsVerifyEmail(4, " tok123 ")
+                        .contains("\"action\":\"verify_email\"")
+                && NodeServerLogic.wsVerifyEmail(4, " tok123 ")
+                        .contains("\"token\":\"tok123\"")
+                && NodeServerLogic.wsVerifyEmail(4, null)
+                        .contains("\"token\":\"\""));
+        String pendingReply = "{\"success\":true,\"result\":{"
+                + "\"account\":{\"user_id\":\"u1\","
+                + "\"username\":\"sam\",\"email\":\"\","
+                + "\"display_name\":\"Sam\","
+                + "\"username_verified\":true,"
+                + "\"email_verified\":false,"
+                + "\"pending_email\":\"sam@example.org\"},"
+                + "\"email_verification_sent\":true}}";
+        NodeServerLogic.ContactState pending =
+                NodeServerLogic.parseContactState(pendingReply);
+        check("pending contact state parsed, email not verified",
+                pending.hasAccount && pending.usernameVerified
+                && !pending.emailVerified
+                && pending.email.isEmpty()
+                && "sam@example.org".equals(pending.pendingEmail)
+                && pending.hasVerificationSent
+                && pending.verificationSent);
+        String pendingMsg = NodeServerLogic.contactSavedMessage(
+                pending, "sam@example.org", "sam");
+        check("pending message says not active, token emailed",
+                pendingMsg.contains("NOT active yet")
+                && pendingMsg.contains("cannot find you by it")
+                && pendingMsg.contains("recovery email cannot use it")
+                && pendingMsg.contains("token was emailed to"
+                        + " sam@example.org")
+                && pendingMsg.contains("within one hour")
+                && pendingMsg.contains("Verify email")
+                && pendingMsg.contains("matches your Home Assistant"
+                        + " login"));
+        String limitReply = "{\"success\":true,\"result\":{"
+                + "\"account\":{\"user_id\":\"u1\","
+                + "\"username\":\"sam\",\"email\":\"\","
+                + "\"username_verified\":true,"
+                + "\"email_verified\":false,"
+                + "\"pending_email\":\"sam@example.org\"},"
+                + "\"email_verification_sent\":false,"
+                + "\"limit\":\"verification email not sent: no"
+                + " notify service configured\"}}";
+        check("no-notify limit surfaced, still not active",
+                NodeServerLogic.contactSavedMessage(
+                        NodeServerLogic.parseContactState(limitReply),
+                        "sam@example.org", "sam")
+                        .contains("no notify service configured")
+                && NodeServerLogic.contactSavedMessage(
+                        NodeServerLogic.parseContactState(limitReply),
+                        "sam@example.org", "sam")
+                        .contains("NOT active yet"));
+        // Blank-email save/resend: server keeps the pending email
+        // and sends nothing (no email_verification_sent field, or
+        // false with no limit). The message must never imply a
+        // token was just emailed.
+        String noSentReply = "{\"success\":true,\"result\":{"
+                + "\"account\":{\"user_id\":\"u1\","
+                + "\"username\":\"sam\",\"email\":\"\","
+                + "\"username_verified\":true,"
+                + "\"email_verified\":false,"
+                + "\"pending_email\":\"sam@example.org\"}}}";
+        String noSentMsg = NodeServerLogic.contactSavedMessage(
+                NodeServerLogic.parseContactState(noSentReply),
+                "", "sam");
+        check("pending but nothing sent never implies token sent",
+                noSentMsg.contains("NOT active yet")
+                && noSentMsg.contains("No new token was emailed"
+                        + " just now")
+                && noSentMsg.contains("Type your email above")
+                && noSentMsg.contains("Email me a new token")
+                && !noSentMsg.contains("Check that email")
+                && !noSentMsg.contains("token was emailed to"));
+        String sentFalseReply = noSentReply.replace("}}}",
+                ",\"email_verification_sent\":false}}");
+        check("pending sent=false no limit also honest",
+                NodeServerLogic.contactSavedMessage(
+                        NodeServerLogic.parseContactState(
+                                sentFalseReply),
+                        "", "sam")
+                        .contains("No new token was emailed"
+                                + " just now"));
+        check("empty-email resend guard, no server call wording",
+                NodeServerLogic.resendTokenGuardMessage("")
+                        .contains("Type your email above first")
+                && NodeServerLogic.resendTokenGuardMessage("  ")
+                        .contains("No token was emailed")
+                && NodeServerLogic.resendTokenGuardMessage(null)
+                        .contains("Type your email above first")
+                && NodeServerLogic.resendTokenGuardMessage(
+                        "sam@example.org").isEmpty());
+        check("save guard only when email and username blank",
+                NodeServerLogic.saveContactGuardMessage("", "")
+                        .contains("Nothing was saved")
+                && NodeServerLogic.saveContactGuardMessage(
+                        null, " ").contains("no token was emailed")
+                && NodeServerLogic.saveContactGuardMessage(
+                        "sam@example.org", "").isEmpty()
+                && NodeServerLogic.saveContactGuardMessage(
+                        "", "sam").isEmpty());
+        String verifiedReply = "{\"success\":true,\"result\":{"
+                + "\"verified\":true,\"account\":{"
+                + "\"user_id\":\"u1\",\"username\":\"sam\","
+                + "\"email\":\"sam@example.org\","
+                + "\"username_verified\":true,"
+                + "\"email_verified\":true,"
+                + "\"pending_email\":\"\"}}}";
+        NodeServerLogic.ContactState verified =
+                NodeServerLogic.parseContactState(verifiedReply);
+        check("verified state parsed pending cleared",
+                verified.emailVerified
+                && "sam@example.org".equals(verified.email)
+                && verified.pendingEmail.isEmpty());
+        check("verified message says active lookup and recovery",
+                NodeServerLogic.verifyEmailMessage(verified)
+                        .contains("Email verified")
+                && NodeServerLogic.verifyEmailMessage(verified)
+                        .contains("now active")
+                && NodeServerLogic.contactSavedMessage(
+                        verified, "sam@example.org", "sam")
+                        .contains("verified and active"));
+        check("still pending verify message not active, resend path",
+                NodeServerLogic.verifyEmailMessage(pending)
+                        .contains("still not verified")
+                && NodeServerLogic.verifyEmailMessage(pending)
+                        .contains("save your lookup details again"));
+        check("unknown state never claims verified",
+                NodeServerLogic.verifyEmailMessage(
+                        NodeServerLogic.parseContactState("{}"))
+                        .contains("did not confirm")
+                && NodeServerLogic.contactSavedMessage(
+                        NodeServerLogic.parseContactState("{}"),
+                        "sam@example.org", "sam")
+                        .contains("not active for lookup or recovery"
+                                + " until verified"));
+        check("wrong or expired token wording with resend",
+                NodeServerLogic.contactErrorMessage(
+                        "{\"success\":false,\"error\":{"
+                        + "\"message\":\"verification token invalid"
+                        + " or expired\"}}", "fallback")
+                        .contains("wrong or expired")
+                && NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"verification token invalid"
+                        + " or expired\"}", "fallback")
+                        .contains("Save your lookup details again"));
+        check("too many verify tries wording",
+                NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"too many attempts; wait\"}",
+                        "fallback").contains("Too many"));
+        check("username mismatch rejection plain, cannot claim",
+                NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"username must match your"
+                        + " Home Assistant login\"}", "fallback")
+                        .contains("must match your Home Assistant login"
+                                + " username exactly")
+                && NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"username must match your"
+                        + " Home Assistant login\"}", "fallback")
+                        .contains("cannot claim a different username"));
+        check("already registered and invalid wording plain",
+                NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"that username or email is"
+                        + " already registered\"}", "fallback")
+                        .contains("already registered to another account")
+                && NodeServerLogic.contactErrorMessage(
+                        "{\"message\":\"invalid email\"}", "fallback")
+                        .contains("does not look right"));
+        // Private requests still carry no email field to leak:
+        // parser exposes name/username only, even if a stray
+        // email key were present it is never read or shown.
+        String strayEmail = "{\"success\":true,\"result\":{"
+                + "\"requests\":[{\"id\":\"r9\","
+                + "\"from_user_id\":\"u1\",\"to_user_id\":\"u2\","
+                + "\"status\":\"pending\",\"created_at\":1,"
+                + "\"group_tag\":\"\",\"direction\":\"incoming\","
+                + "\"display_name\":\"Sam\",\"username\":\"sam\","
+                + "\"email\":\"sam@example.org\"}]}}";
+        List<NodeServerLogic.PrivateRequest> stray =
+                NodeServerLogic.parsePrivateRequests(strayEmail);
+        check("private request name only, email never surfaced",
+                stray.size() == 1
+                && "Sam".equals(stray.get(0).otherName())
+                && !stray.get(0).otherName().contains("@")
+                && !stray.get(0).username.contains("@"));
+
         System.out.println("NodeServerChecks: " + passed + " passed");
     }
 }

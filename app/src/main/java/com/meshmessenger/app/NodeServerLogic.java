@@ -594,6 +594,205 @@ public final class NodeServerLogic {
                 + "\"}");
     }
 
+    // Integration dispatch.py: verify_email {token}. The token was
+    // emailed by set_my_contact; it is hashed server-side, works
+    // once, lasts one hour, and is bound to that email + account.
+    // Until it is entered the email is pending_email on the server:
+    // not findable for private chat and not used for recovery.
+    public static String wsVerifyEmail(int id, String token) {
+        return wsAction(id, "verify_email",
+                dataString("token", token == null ? "" : token.trim()));
+    }
+
+    // Own contact state from a set_my_contact / verify_email reply:
+    // result.account {username, email, display_name,
+    // username_verified, email_verified, pending_email}, plus
+    // email_verification_sent / limit on set_my_contact.
+    // email is the VERIFIED email only; pendingEmail is not active.
+    public static final class ContactState {
+        public boolean hasAccount;
+        public String username = "";
+        public String email = "";
+        public String pendingEmail = "";
+        public boolean usernameVerified;
+        public boolean emailVerified;
+        public boolean hasVerificationSent;
+        public boolean verificationSent;
+        public String limit = "";
+    }
+
+    private static boolean jsonBool(String json, String key) {
+        return json != null && (json.contains("\"" + key + "\":true")
+                || json.contains("\"" + key + "\": true"));
+    }
+
+    public static ContactState parseContactState(String json) {
+        ContactState state = new ContactState();
+        if (json == null) {
+            return state;
+        }
+        String account = extractJsonObject(json, "account");
+        if (!account.isEmpty()) {
+            state.hasAccount = true;
+            state.username = jsonString(account, "username");
+            state.email = jsonString(account, "email");
+            state.pendingEmail = jsonString(account, "pending_email");
+            state.usernameVerified = jsonBool(account,
+                    "username_verified");
+            state.emailVerified = jsonBool(account, "email_verified");
+        }
+        if (json.contains("\"email_verification_sent\"")) {
+            state.hasVerificationSent = true;
+            state.verificationSent = jsonBool(json,
+                    "email_verification_sent");
+        }
+        state.limit = jsonString(json, "limit");
+        return state;
+    }
+
+    // Resend guard: the email box is not prefilled, and saving
+    // with a blank email emails no token (the server keeps any
+    // pending email). Returns the plain message to show instead
+    // of calling the server, or "" when resend may proceed.
+    public static String resendTokenGuardMessage(String email) {
+        if (email == null || email.trim().isEmpty()) {
+            return "Type your email above first, then tap"
+                    + " \"Email me a new token\". No token was"
+                    + " emailed.";
+        }
+        return "";
+    }
+
+    // Save guard for the both-blank case only: saving an email
+    // alone or a username alone is fine, saving neither saves
+    // nothing and must not claim it did.
+    public static String saveContactGuardMessage(String email,
+                                                 String username) {
+        boolean noEmail = email == null || email.trim().isEmpty();
+        boolean noUsername = username == null
+                || username.trim().isEmpty();
+        if (noEmail && noUsername) {
+            return "Type your email or your Home Assistant login"
+                    + " username above first. Nothing was saved,"
+                    + " and no token was emailed.";
+        }
+        return "";
+    }
+
+    // Plain words after Save lookup details. Never claims the
+    // email or username is active before the server says so.
+    public static String contactSavedMessage(ContactState state,
+                                             String enteredEmail,
+                                             String enteredUsername) {
+        StringBuilder out = new StringBuilder("Lookup details saved.");
+        if (state != null && !state.pendingEmail.isEmpty()) {
+            out.append(" Your email is NOT active yet: people cannot")
+                    .append(" find you by it and recovery email cannot")
+                    .append(" use it until you verify it.");
+            if (state.hasVerificationSent && state.verificationSent) {
+                out.append(" A one-time verification token was")
+                        .append(" emailed to ").append(state.pendingEmail)
+                        .append(". Type it in the verification box")
+                        .append(" below within one hour, then tap")
+                        .append(" Verify email.");
+            } else if (!state.limit.isEmpty()) {
+                out.append(" ").append(state.limit)
+                        .append(". Save your lookup details again")
+                        .append(" later to email a new token.");
+            } else {
+                // No token was sent on this save (for example the
+                // email box was blank, so the server kept the
+                // pending email and emailed nothing). Never imply
+                // a token is on its way.
+                out.append(" No new token was emailed just now.")
+                        .append(" Type your email above, then tap")
+                        .append(" \"Email me a new token\" to get a new")
+                        .append(" one, then type that token below")
+                        .append(" within one hour and tap Verify email.");
+            }
+        } else if (state != null && state.emailVerified
+                && !state.email.isEmpty()) {
+            out.append(" Your email ").append(state.email)
+                    .append(" is verified and active for private-chat")
+                    .append(" lookup and recovery.");
+        } else if (enteredEmail != null && !enteredEmail.trim().isEmpty()) {
+            out.append(" If a verification token was emailed to ")
+                    .append(enteredEmail.trim())
+                    .append(", type it below within one hour and tap")
+                    .append(" Verify email. The email is not active")
+                    .append(" for lookup or recovery until verified.");
+        }
+        if (state != null && state.usernameVerified
+                && !state.username.isEmpty()) {
+            out.append(" Username ").append(state.username)
+                    .append(" matches your Home Assistant login and")
+                    .append(" is active for lookup.");
+        } else if (enteredUsername != null
+                && !enteredUsername.trim().isEmpty()) {
+            out.append(" Username is only active if it matches your")
+                    .append(" Home Assistant login username exactly;")
+                    .append(" you cannot claim a different username.");
+        }
+        return out.toString();
+    }
+
+    public static String verifyEmailMessage(ContactState state) {
+        if (state != null && state.emailVerified
+                && !state.email.isEmpty()) {
+            return "Email verified: " + state.email
+                    + " is now active. People can find you by that"
+                    + " exact email for private chat, and recovery"
+                    + " email can reach you.";
+        }
+        if (state != null && !state.pendingEmail.isEmpty()) {
+            return "Email is still not verified, so it is not active"
+                    + " for lookup or recovery yet. Type the token"
+                    + " from the email, or save your lookup details"
+                    + " again to email a new token.";
+        }
+        return "The server did not confirm verification, so treat"
+                + " the email as not active yet.";
+    }
+
+    // Plain words for contact/verify refusals, from the server's
+    // own messages (integration __init__.py set_my_contact /
+    // verify_email). Unknown refusals fall through plainly.
+    public static String contactErrorMessage(String json,
+                                             String fallback) {
+        String message = jsonString(json, "message")
+                .toLowerCase(Locale.ROOT);
+        if (message.contains("username must match")) {
+            return "Not saved: the username must match your Home"
+                    + " Assistant login username exactly. You cannot"
+                    + " claim a different username.";
+        }
+        if (message.contains("verification token invalid")
+                || message.contains("token invalid or expired")) {
+            return "That verification token is wrong or expired."
+                    + " Tokens last one hour and work once. Save"
+                    + " your lookup details again to email a new"
+                    + " token, then type the new one.";
+        }
+        if (message.contains("too many attempts")) {
+            return "Too many verification tries. Wait a while,"
+                    + " then try again.";
+        }
+        if (message.contains("already registered")) {
+            return "Not saved: that username or email is already"
+                    + " registered to another account.";
+        }
+        if (message.contains("invalid email")) {
+            return "Not saved: that email does not look right.";
+        }
+        if (message.contains("invalid username")) {
+            return "Not saved: username must be 3-64 letters,"
+                    + " numbers, dots, dashes, or underscores, and"
+                    + " must match your Home Assistant login"
+                    + " username exactly.";
+        }
+        return wsErrorMessage(json, fallback);
+    }
+
     // Exact username/email lookup only. The server answers the
     // same either way; it never confirms the account exists.
     public static String wsPrivateRequest(int id, String lookup) {

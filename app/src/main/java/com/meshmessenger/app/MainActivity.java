@@ -3625,11 +3625,15 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         requestsLayout.setOrientation(1);
         this.privateRequestsLayout = requestsLayout;
         privateCard.addView(requestsLayout);
-        TextView contactNote = label("Your lookup details: save the "
-                + "exact username and email people may find you by, "
-                + "and where recovery email goes. Workers only get "
-                + "chats; heads and deputies run their own group on "
-                + "the server setup page.", 14, MUTED, false);
+        TextView contactNote = label("Your lookup details. The "
+                + "username must match your Home Assistant login "
+                + "username exactly — you cannot claim a different "
+                + "username. Saving an email emails you a one-time "
+                + "verification token; the email is NOT active for "
+                + "private-chat lookup or recovery until you type "
+                + "that token below and tap Verify email. Workers "
+                + "only get chats; heads and deputies run their own "
+                + "group on the server setup page.", 14, MUTED, false);
         contactNote.setPadding(0, dp(16), 0, dp(12));
         privateCard.addView(contactNote);
         final EditText contactEmail = field("Your email", "", false);
@@ -3637,15 +3641,23 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         contactEmail.setContentDescription("Your email for lookup");
         privateCard.addView(contactEmail);
         final EditText contactUsername = field(
-                "Your exact username", this.nodeServer.savedUsername(),
-                false);
+                "Your Home Assistant login username",
+                this.nodeServer.savedUsername(), false);
         contactUsername.setInputType(8193);
-        contactUsername.setContentDescription("Your exact username");
+        contactUsername.setContentDescription(
+                "Your Home Assistant login username");
         privateCard.addView(contactUsername);
         Button saveContact = plainButton("Save my lookup details");
         saveContact.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         saveContact.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
+                String guard = NodeServerLogic.saveContactGuardMessage(
+                        contactEmail.getText().toString(),
+                        contactUsername.getText().toString());
+                if (!guard.isEmpty()) {
+                    MainActivity.this.setPrivateStatus(guard);
+                    return;
+                }
                 MainActivity.this.nodeServer.setMyContact(
                         contactEmail.getText().toString(),
                         contactUsername.getText().toString(),
@@ -3653,6 +3665,58 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
         });
         privateCard.addView(saveContact);
+        TextView verifyNote = label("Verify your email: type the "
+                + "one-time token from the email (it lasts one hour "
+                + "and works once). Until this succeeds, people "
+                + "cannot find you by that email and recovery email "
+                + "cannot use it. No token, or it expired? Tap "
+                + "\"Email me a new token\" — that saves your lookup "
+                + "details again and emails a new one.",
+                14, MUTED, false);
+        verifyNote.setPadding(0, dp(16), 0, dp(12));
+        privateCard.addView(verifyNote);
+        final EditText verifyToken = field(
+                "Verification token from email", "", false);
+        verifyToken.setInputType(8193);
+        verifyToken.setContentDescription(
+                "Email verification token");
+        privateCard.addView(verifyToken);
+        Button verifyButton = primaryButton("Verify email");
+        verifyButton.setLayoutParams(
+                new LinearLayout.LayoutParams(-1, -2));
+        verifyButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                MainActivity.this.nodeServer.verifyEmail(
+                        verifyToken.getText().toString(), callback);
+            }
+        });
+        privateCard.addView(verifyButton);
+        Button resendButton = plainButton("Email me a new token");
+        LinearLayout.LayoutParams rsParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        rsParams.topMargin = dp(8);
+        resendButton.setLayoutParams(rsParams);
+        resendButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                // The email box is never prefilled: with it blank
+                // the server would email no token, so stop here
+                // plainly instead of implying one was sent.
+                String guard = NodeServerLogic.resendTokenGuardMessage(
+                        contactEmail.getText().toString());
+                if (!guard.isEmpty()) {
+                    MainActivity.this.setPrivateStatus(guard);
+                    return;
+                }
+                // No separate resend action on the server:
+                // saving the same email again emails a new
+                // one-time token (server rate limit applies).
+                MainActivity.this.nodeServer.setMyContact(
+                        contactEmail.getText().toString(),
+                        contactUsername.getText().toString(),
+                        MainActivity.this.engine.username(), callback);
+            }
+        });
+        privateCard.addView(resendButton);
         Button setupButton = plainButton(
                 "Open server setup page (heads / deputies)");
         LinearLayout.LayoutParams suParams =
@@ -4082,7 +4146,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.27\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.28\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);

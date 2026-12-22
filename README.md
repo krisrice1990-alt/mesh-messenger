@@ -19,12 +19,23 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - **Username stamp.** Type a username once; it is stamped on your outgoing plain messages so people know who is messaging. The username is display only and is stored on the phone.
 - **Emergency block.** Plain `EMERGENCY: ` messages on the public channel file in their own Emergency block (prefix removed, not duplicated in the public chat) and show as **Unverified** — anyone can type the prefix. A warning shows **Verified** only in server emergency history when the server record itself says verified. Sending from the Emergency block goes plain on the public channel and is unverified.
 - **Locked groups.** Separate from the at-home connection above: log in to the node-network server (Settings → Locked groups) with a full username and password, any characters, over https only — no login means no connection to that server, no server groups, no server history, and no sending through the server. After login the server shows only your own locked groups; tap one to read its history and send to it through the server (108 bytes max that way), or open public / emergency server history. Locked group messages are also locked in the app (MLG1) with keys from a provisioning bundle the admin gives you; paste the bundle in the app. Locked messages over the mesh are 114 bytes max and travel on the private transport channel you pick in the app.
-- **Private chat.** After server login, request a private locked chat by exact username or email (no list of people; the server never confirms whether an account exists). The other person accepts or declines, either side can block or end it, and requests expire after 7 days. The request list shows who each request is from or to (the server sends the direction and the other person's name, never their email). It is a locked group of two with its own history; location attach works there too. Save your own lookup username/email in the app so people can find you.
+- **Private chat.** After server login, request a private locked chat by exact username or email (no list of people; the server never confirms whether an account exists). The other person accepts or declines, either side can block or end it, and requests expire after 7 days. The request list shows who each request is from or to (the server sends the direction and the other person's name, never their email). It is a locked group of two with its own history; location attach works there too. Save your own lookup details in the app so people can find you: the username must match your Home Assistant login username exactly (you cannot claim a different username), and saving an email emails you a one-time verification token — the email is not active for private-chat lookup or recovery until you type that token in the app and tap **Verify email**. No token or it expired (one hour, works once)? Type your email in the box, then **Email me a new token** saves the details again and emails a new one — with the email box blank it emails nothing and says so.
 - **Forgot password / username.** On the Locked groups screen, using the https server address: the server emails recovery instructions to the address on file and answers the same either way. A reset token lasts one hour and works once; new passwords are 10+ characters, any characters.
 - **Roles.** Your role in each group (head, deputy, or worker) shows from the server. Workers get chats only; heads and deputies run their own group on the server setup page, which the app can open.
 - **Location attach.** Tap 📍 in a chat or locked group to attach your current coordinates to that message. It only happens on that tap, counts toward the byte limit, and sends only when you tap Send. No permission or no fix attaches and sends nothing.
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
+
+## Version 1.28
+
+Email verification in the app (token entry + Verify email, resend by
+saving lookup details again with your email typed in the box — a
+blank email box emails no token and the app says so plainly) and
+plain username wording: the lookup username must match your Home
+Assistant login username exactly. Source
+only in this change — no APK is included, because the original signing
+key is not on the build machine and a new key would not install over
+the existing app. Not live-proven yet.
 
 ## Build
 

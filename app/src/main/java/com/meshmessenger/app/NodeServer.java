@@ -308,9 +308,19 @@ public final class NodeServer {
                     String reply = websocketCommand(server, token,
                             command, commandId);
                     if (!NodeServerLogic.wsSuccess(reply)) {
+                        boolean contactAction =
+                                "set_my_contact".equals(action)
+                                || "verify_email".equals(action);
                         cb.onActionResult(action, false,
-                                NodeServerLogic.wsErrorMessage(reply,
-                                        "The server said no to that."),
+                                contactAction
+                                        ? NodeServerLogic
+                                                .contactErrorMessage(reply,
+                                                        "The server said"
+                                                        + " no to that.")
+                                        : NodeServerLogic.wsErrorMessage(
+                                                reply,
+                                                "The server said no"
+                                                + " to that."),
                                 "", "");
                         return;
                     }
@@ -330,8 +340,8 @@ public final class NodeServer {
 
     public void setMyContact(String email, String username,
                              String displayName, final Callback cb) {
-        String e = email == null ? "" : email.trim();
-        String u = username == null ? "" : username.trim();
+        final String e = email == null ? "" : email.trim();
+        final String u = username == null ? "" : username.trim();
         if (!e.isEmpty() && !NodeServerLogic.validContactEmail(e)) {
             cb.onActionResult("set_my_contact", false,
                     "That email does not look right. Nothing was saved.",
@@ -341,18 +351,51 @@ public final class NodeServer {
         if (!u.isEmpty() && !NodeServerLogic.validContactUsername(u)) {
             cb.onActionResult("set_my_contact", false,
                     "Username must be 3-64 letters, numbers, dots, "
-                    + "dashes, or underscores. Nothing was saved.", "", "");
+                    + "dashes, or underscores, and must match your "
+                    + "Home Assistant login username exactly. "
+                    + "Nothing was saved.", "", "");
             return;
         }
         runAction("set_my_contact",
                 NodeServerLogic.wsSetMyContact(4, e, u, displayName), 4, cb,
                 new ActionReply() {
                     @Override public void handle(String reply) {
+                        // Server state decides what is active: a
+                        // pending email is NOT findable and does
+                        // not route recovery until verify_email.
                         cb.onActionResult("set_my_contact", true,
-                                "Lookup details saved on the server. "
-                                + "People can now find you by that exact "
-                                + "username or email for private chat, "
-                                + "and recovery email can reach you.",
+                                NodeServerLogic.contactSavedMessage(
+                                        NodeServerLogic
+                                                .parseContactState(reply),
+                                        e, u),
+                                "", "");
+                    }
+                });
+    }
+
+    // Verify the pending email with the one-time token the
+    // server emailed (integration verify_email {token}). No
+    // separate resend action exists: saving lookup details
+    // again with the same email emails a new token.
+    public void verifyEmail(String token, final Callback cb) {
+        String t = token == null ? "" : token.trim();
+        if (t.isEmpty()) {
+            cb.onActionResult("verify_email", false,
+                    "Type the verification token from the email "
+                    + "first. Your email is not active until it "
+                    + "is verified.", "", "");
+            return;
+        }
+        runAction("verify_email",
+                NodeServerLogic.wsVerifyEmail(4, t), 4, cb,
+                new ActionReply() {
+                    @Override public void handle(String reply) {
+                        NodeServerLogic.ContactState state =
+                                NodeServerLogic.parseContactState(reply);
+                        boolean verified = state.emailVerified
+                                && !state.email.isEmpty();
+                        cb.onActionResult("verify_email", verified,
+                                NodeServerLogic.verifyEmailMessage(state),
                                 "", "");
                     }
                 });
