@@ -941,12 +941,12 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 } else {
                     str = " (private)";
                 }
-                arrayList.add("Channel " + i + str2 + str3 + str);
+                arrayList.add(Logic.channelLabel(i) + str2 + str3 + str);
             }
         } else {
             for (int i2 = 0; i2 < 8; i2++) {
                 arrayList2.add(Integer.valueOf(i2));
-                arrayList.add("Channel " + i2);
+                arrayList.add(Logic.channelLabel(i2));
             }
         }
         final Spinner spinner = new Spinner(this);
@@ -2254,10 +2254,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     private String channelLabel(int i) {
         for (Engine.ChannelInfo channelInfo : this.direct.channels()) {
             if (channelInfo.index == i) {
-                return "Channel " + i + (channelInfo.name.isEmpty() ? "" : " (" + channelInfo.name + ")");
+                return Logic.channelLabel(i) + (channelInfo.name.isEmpty() ? "" : " (" + channelInfo.name + ")");
             }
         }
-        return "Channel " + i;
+        return Logic.channelLabel(i);
     }
 
     public static String initials(String str) {
@@ -2956,9 +2956,9 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         for (final LockedBook.Group group : book.groups.values()) {
             Button groupButton = group.tagHex.equals(this.selectedLockedTag)
                     ? primaryButton("🔒 " + group.name
-                            + " — Channel " + group.channelSlot)
+                            + " — " + Logic.channelLabel(group.channelSlot))
                     : plainButton("🔒 " + group.name
-                            + " — Channel " + group.channelSlot);
+                            + " — " + Logic.channelLabel(group.channelSlot));
             LinearLayout.LayoutParams gp =
                     new LinearLayout.LayoutParams(-1, -2);
             gp.topMargin = dp(8);
@@ -2975,7 +2975,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 book.groups.get(this.selectedLockedTag);
         if (selected != null) {
             TextView groupTitle = label("🔒 " + selected.name
-                    + " — Channel " + selected.channelSlot, 17, TEXT, true);
+                    + " — " + Logic.channelLabel(selected.channelSlot), 17, TEXT, true);
             groupTitle.setPadding(0, dp(16), 0, dp(4));
             lockedCard.addView(groupTitle);
             if (!selected.notice.isEmpty()) {
@@ -3252,7 +3252,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.31\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.32\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);

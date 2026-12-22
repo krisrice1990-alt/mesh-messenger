@@ -46,6 +46,16 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
 
+## Version 1.32
+
+Plain channel routing: plain text from any Meshtastic app is
+filed in the channel it was sent on — sent on slot 7, shown in
+"Channel 8 (slot 7)"; public shows in Everyone/public. The
+integration relays plain text back on the same slot (public is
+not relayed back, the mesh already broadcast it). Plain text on
+a locked channel is plain channel chat, never a locked group
+message. Channel labels now show both numbers.
+
 ## Version 1.31
 
 Channel assignment: each locked group carries its body's channel

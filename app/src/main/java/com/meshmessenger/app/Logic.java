@@ -104,6 +104,13 @@ public final class Logic {
         return "channel:" + i;
     }
 
+    // Plain channel label: slot 7 is the eighth channel, shown
+    // "Channel 8 (slot 7)" so people counting channels 1-8 and
+    // people reading slot numbers 0-7 mean the same channel.
+    public static String channelLabel(int slot) {
+        return "Channel " + (slot + 1) + " (slot " + slot + ")";
+    }
+
     public static String nodeConversation(int i) {
         return "node:" + Integer.toUnsignedString(i);
     }

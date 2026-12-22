@@ -267,7 +267,7 @@ public final class LockedChecks {
             check("mesh-only wording present",
                     main.contains("Meshtastic mesh only"));
             check("group channel shown plainly",
-                    main.contains("\" — Channel \" + group.channelSlot")
+                    main.contains("Logic.channelLabel(group.channelSlot)")
                     && main.contains("pending.channelSlot"));
             check("no single transport picker left",
                     !main.contains("Save transport channel"));

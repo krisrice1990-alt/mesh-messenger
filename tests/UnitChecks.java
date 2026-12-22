@@ -30,6 +30,13 @@ public final class UnitChecks {
         check("channel conversation roundtrip",
                 Logic.conversationChannel(Logic.channelConversation(3), 0) == 3
                         && Logic.isChannelConversation(Logic.channelConversation(3)));
+        check("plain channel filing slot7/public + label",
+                Logic.conversationForPacket(111, Proto.BROADCAST, 222, 7)
+                        .equals("channel:7")
+                && Logic.conversationForPacket(111, Proto.BROADCAST, 222, 0)
+                        .equals("channel:0")
+                && Logic.channelLabel(7).equals("Channel 8 (slot 7)")
+                && Logic.channelLabel(0).equals("Channel 1 (slot 0)"));
         check("DM classification",
                 Logic.isDirectMessagePacket(42, 42)
                         && !Logic.isDirectMessagePacket(Proto.BROADCAST, 42)
