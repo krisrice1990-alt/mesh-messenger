@@ -83,6 +83,9 @@ public class Engine {
         public String gateway = "";
         public int fromNum = 0;
         public int toNum = 0;
+        // Emergency only: true only on real verified evidence
+        // (server history flag). Mesh-received stays false.
+        public boolean verified = false;
     }
 
     public static synchronized Engine get(Context context) {
@@ -231,8 +234,8 @@ public class Engine {
         String title = msg.fromName.isEmpty() ? "Mesh Messenger" : msg.fromName;
         Notification.Builder builder = new Notification.Builder(this.ctx, "messages");
         builder.setSmallIcon(R.drawable.icon).setContentTitle(title)
-                .setContentText(msg.text)
-                .setStyle(new Notification.BigTextStyle().bigText(msg.text))
+                .setContentText(Logic.emergencyDisplayText(msg.text))
+                .setStyle(new Notification.BigTextStyle().bigText(Logic.emergencyDisplayText(msg.text)))
                 .setContentIntent(activity).setAutoCancel(true)
                 // Private visibility: no message text on the lock screen.
                 .setVisibility(0);
@@ -273,7 +276,9 @@ public class Engine {
         } else {
             who = msg.fromName.isEmpty() ? "Radio" : msg.fromName;
         }
-        return Logic.spokenText(msg.text, msg.rawText, who, msg.prefix, msg.fromGateway);
+        String text = Logic.isEmergencyConversation(conversationOf(msg))
+                ? Logic.emergencyDisplayText(msg.text) : msg.text;
+        return Logic.spokenText(text, msg.rawText, who, msg.prefix, msg.fromGateway);
     }
 
     public int toggleSpeak(Msg msg) {

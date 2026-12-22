@@ -165,7 +165,9 @@ public final class Switcher {
             msg.sentBy = this.engine.username();
             msg.fromName = this.engine.username();
             msg.prefix = this.engine.username();
-            msg.text = Logic.stampedText(this.engine.username(), item.text);
+            msg.text = Logic.isEmergencyConversation(itemConversation)
+                    ? Logic.emergencyWireText(this.engine.username(), item.text)
+                    : Logic.stampedText(this.engine.username(), item.text);
             msg.rawText = item.text;
             msg.status = "queued";
             msg.error = "Waiting for a connection — will send once connected.";
@@ -180,8 +182,11 @@ public final class Switcher {
             return true;
         }
         purgeForeignQueue();
-        int channel = this.direct.effectiveChannel();
         String conversation = this.direct.selectedConversation();
+        int channel = Logic.isEmergencyConversation(conversation)
+                && this.direct.publicChannelIndex() >= 0
+                ? this.direct.publicChannelIndex()
+                : this.direct.effectiveChannel();
         if (activeReady()) {
             dispatch(strTrim, conversation);
             return true;

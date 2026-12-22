@@ -786,7 +786,8 @@ public class Direct {
     // DMs go on the picked channel addressed to that one node.
     public String selectedConversation() {
         String str = this.prefs.getString("directConversation", "");
-        if (Logic.isNodeConversation(str) || Logic.isChannelConversation(str)) {
+        if (Logic.isNodeConversation(str) || Logic.isChannelConversation(str)
+                || Logic.isEmergencyConversation(str)) {
             return str;
         }
         return Logic.channelConversation(effectiveChannel());
@@ -1046,7 +1047,7 @@ public class Direct {
         double dLastRead = lastRead(conversation);
         synchronized (this.messages) {
             for (Engine.Msg msg : this.messages) {
-                if (!msg.outgoing && Engine.conversationOf(msg).equals(conversation) && msg.ts > dLastRead) {
+                if (!msg.outgoing && effectiveConversation(msg).equals(conversation) && msg.ts > dLastRead) {
                     i++;
                 }
             }
@@ -1113,7 +1114,9 @@ public class Direct {
         msg.fromName = this.engine.directName();
         msg.sentBy = this.engine.directName();
         msg.prefix = this.engine.directName();
-        msg.text = Logic.stampedText(this.engine.directName(), str.trim());
+        msg.text = Logic.isEmergencyConversation(conversation)
+                ? Logic.emergencyWireText(this.engine.directName(), str)
+                : Logic.stampedText(this.engine.directName(), str.trim());
         msg.rawText = str.trim();
         msg.status = "failed";
         msg.error = str2 + " Tap to retry.";
@@ -1139,7 +1142,7 @@ public class Direct {
         ArrayList arrayList = new ArrayList();
         synchronized (this.messages) {
             for (Engine.Msg msg : this.messages) {
-                if (Engine.conversationOf(msg).equals(conversation)) {
+                if (effectiveConversation(msg).equals(conversation)) {
                     arrayList.add(msg);
                 }
             }
@@ -1159,6 +1162,36 @@ public class Direct {
             arrayList = new ArrayList(this.channels);
         }
         return arrayList;
+    }
+
+    // v1.26 emergency block: a channel counts as public only
+    // when the radio says its key is public/simple. Unknown or
+    // private channels never sort into Emergency.
+    public boolean isPublicChannel(int index) {
+        for (Engine.ChannelInfo info : channels()) {
+            if (info.index == index) {
+                return info.isPublic || info.simpleKey;
+            }
+        }
+        return false;
+    }
+
+    public int publicChannelIndex() {
+        for (Engine.ChannelInfo info : channels()) {
+            if (info.isPublic || info.simpleKey) {
+                return info.index;
+            }
+        }
+        return -1;
+    }
+
+    // Where a stored message files for display: plain emergency
+    // messages on a public channel file in Emergency only, never
+    // duplicated in that channel's chat.
+    private String effectiveConversation(Engine.Msg msg) {
+        return Logic.conversationForPlainPacket(
+                Engine.conversationOf(msg), msg.text,
+                isPublicChannel(msg.channel));
     }
 
     private void upsert(Engine.Msg msg, boolean z) {
@@ -1195,7 +1228,7 @@ public class Direct {
         saveCache();
         notifyListeners();
         if (z && !msg.outgoing) {
-            this.engine.onDirectIncoming(msg, true, lastRead(Engine.conversationOf(msg)));
+            this.engine.onDirectIncoming(msg, true, lastRead(effectiveConversation(msg)));
         }
     }
 
@@ -1250,6 +1283,11 @@ public class Direct {
                         msg.prefix = jSONObject.optString("prefix");
                         msg.fromNum = jSONObject.optInt("fromNum");
                         msg.toNum = jSONObject.optInt("toNum");
+                        msg.verified = jSONObject.optBoolean("verified");
+                        if (Mlg1.isEnvelopeText(msg.text)
+                                || Mlg1.isEnvelopeText(msg.rawText)) {
+                            continue; // locked envelope, never plain chat
+                        }
                         if (!msg.id.isEmpty()) {
                             if ("sending".equals(msg.status)) {
                                 msg.status = "unknown";
@@ -1284,6 +1322,7 @@ public class Direct {
                     jSONObject.put("prefix", msg.prefix);
                     jSONObject.put("fromNum", msg.fromNum);
                     jSONObject.put("toNum", msg.toNum);
+                    jSONObject.put("verified", msg.verified);
                     jSONArray.put(jSONObject);
                 }
             }
@@ -2284,7 +2323,7 @@ public class Direct {
         synchronized (this.messages) {
             i = 0;
             for (Engine.Msg msg : this.messages) {
-                if (!msg.outgoing && msg.ts > lastRead(Engine.conversationOf(msg))) {
+                if (!msg.outgoing && msg.ts > lastRead(effectiveConversation(msg))) {
                     i++;
                 }
             }
@@ -2743,6 +2782,16 @@ public class Direct {
         if (str2.isEmpty()) {
             return;
         }
+        if (Mlg1.isEnvelopeText(str2)) {
+            // Locked private messaging: open/file in the locked
+            // group blocks only. Raw envelope text never shows in
+            // public or emergency chats, and uplinks / other
+            // groups are ignored inside the locked book.
+            if (LockedStore.get(this.ctx).onEnvelope(str2)) {
+                notifyListeners();
+            }
+            return;
+        }
         // Anyone heard talking gets a separate chat, even if the
         // node DB has not named them yet.
         if (!fromSelf && recordNode(fromRadio.from, "", "", "",
@@ -2769,7 +2818,15 @@ public class Direct {
             }
             msg.ts = dCurrentTimeMillis;
             msg.channel = fromRadio.channel;
-            msg.conversation = conversation;
+            // v1.26: plain EMERGENCY: on a public channel files
+            // in the Emergency block only. Mesh-received carries
+            // no verified evidence this app parses (no signed
+            // packet data, no authorized-node list), so verified
+            // stays false and it shows as unverified.
+            msg.conversation = Logic.conversationForPlainPacket(
+                    conversation, str2,
+                    isPublicChannel(fromRadio.channel));
+            msg.verified = false;
             msg.fromNum = fromRadio.from;
             msg.toNum = fromRadio.to;
             msg.outgoing = fromSelf;
@@ -2850,6 +2907,51 @@ public class Direct {
         if (strTrim.isEmpty()) {
             return;
         }
+        // v1.26 emergency send path (plain, unverified): from the
+        // Emergency block, or an EMERGENCY: message typed in a
+        // public channel chat. Goes plain on the public channel
+        // with the prefix first; never claimed verified.
+        boolean emergency = Logic.isEmergencyConversation(conversation)
+                || (Logic.isChannelConversation(conversation)
+                        && isPublicChannel(i)
+                        && Logic.isEmergencyText(strTrim));
+        if (emergency) {
+            int publicChannel = Logic.isEmergencyConversation(conversation)
+                    ? publicChannelIndex() : i;
+            String wire = Logic.emergencyWireText(
+                    this.engine.directName(), strTrim);
+            if (Logic.utf8Bytes(wire) > MAX_BYTES) {
+                addFailedLocal(strTrim, Logic.EMERGENCY_CONVERSATION,
+                        "Too long. Radio messages are 200 bytes max, "
+                        + "EMERGENCY: and name included. Shorten it "
+                        + "and tap to retry.");
+                return;
+            }
+            if (publicChannel < 0) {
+                addFailedLocal(strTrim, Logic.EMERGENCY_CONVERSATION,
+                        "No public channel is known on this device "
+                        + "yet, so this emergency message was not sent.");
+                return;
+            }
+            Engine.Msg emergencyMsg = new Engine.Msg();
+            emergencyMsg.id = "direct-" + String.valueOf(UUID.randomUUID());
+            emergencyMsg.ts = System.currentTimeMillis() / 1000.0d;
+            emergencyMsg.channel = publicChannel;
+            emergencyMsg.conversation = Logic.EMERGENCY_CONVERSATION;
+            emergencyMsg.fromNum = this.myNodeNum;
+            emergencyMsg.toNum = Proto.BROADCAST;
+            emergencyMsg.outgoing = true;
+            emergencyMsg.fromName = this.engine.directName();
+            emergencyMsg.sentBy = this.engine.directName();
+            emergencyMsg.prefix = this.engine.directName();
+            emergencyMsg.text = wire;
+            emergencyMsg.rawText = strTrim;
+            emergencyMsg.verified = false;
+            emergencyMsg.status = "sending";
+            upsert(emergencyMsg, false);
+            dispatch(emergencyMsg);
+            return;
+        }
         if (!Logic.fitsLimit(this.engine.directName(), strTrim, MAX_BYTES)) {
             addFailedLocal(strTrim, conversation, "Too long. Radio messages are 200 bytes max, name included. Shorten it and tap to retry.");
             return;
@@ -2887,7 +2989,48 @@ public class Direct {
         dispatch(msg);
     }
 
+    // Sends one sealed MLG1 envelope as plain mesh text on the
+    // private transport channel the user picked. Returns false
+    // (nothing sent, caller keeps it waiting) when no mesh
+    // connection is up or that channel is not on this device.
+    // Never connects anything by itself.
+    public boolean sendLockedEnvelope(String envelope, int channel) {
+        if (!latchedConnected() || envelope == null
+                || Logic.utf8Bytes(envelope) > MAX_BYTES
+                || channel < 0 || channel > 7) {
+            return false;
+        }
+        if (!channels().isEmpty()) {
+            boolean known = false;
+            for (Engine.ChannelInfo info : channels()) {
+                if (info.index == channel) {
+                    known = true;
+                }
+            }
+            if (!known) {
+                return false;
+            }
+        }
+        Engine.Msg msg = new Engine.Msg();
+        msg.id = "locked-" + String.valueOf(UUID.randomUUID());
+        msg.ts = System.currentTimeMillis() / 1000.0d;
+        msg.channel = channel;
+        msg.conversation = "locked";
+        msg.fromNum = this.myNodeNum;
+        msg.toNum = Proto.BROADCAST;
+        msg.outgoing = true;
+        msg.text = envelope;
+        msg.rawText = envelope;
+        msg.status = "sending";
+        dispatch(msg);
+        return true;
+    }
+
     public void retry(Engine.Msg msg) {
+        if (Logic.isEmergencyConversation(Engine.conversationOf(msg))
+                && publicChannelIndex() >= 0) {
+            msg.channel = publicChannelIndex();
+        }
         if (Logic.utf8Bytes(msg.text) > 200) {
             msg.status = "failed";
             msg.error = "Too long. Radio messages are 200 bytes max, name included. Shorten it in a new message.";

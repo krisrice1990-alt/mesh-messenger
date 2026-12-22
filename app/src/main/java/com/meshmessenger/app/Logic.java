@@ -923,6 +923,143 @@ public final class Logic {
         return fmt.format(then.getTime());
     }
 
+
+    // ---- v1.26 emergency block (plain, public channel) ----
+    // Exact prefix and sorting from the integration's models.py
+    // classify_plain: a plain message whose text starts with
+    // "EMERGENCY: " (case-insensitive, as there) files in the
+    // emergency block with the prefix stripped for display. The
+    // prefix alone proves nothing: anyone can type it.
+    public static final String EMERGENCY_PREFIX = "EMERGENCY: ";
+    public static final String EMERGENCY_CONVERSATION = "emergency";
+
+    public static boolean isEmergencyConversation(String str) {
+        return EMERGENCY_CONVERSATION.equals(str);
+    }
+
+    public static boolean isEmergencyText(String str) {
+        return str != null && str.toUpperCase(Locale.ROOT)
+                .startsWith(EMERGENCY_PREFIX);
+    }
+
+    // "emergency" or "public", exactly as classify_plain sorts.
+    public static String classifyPlainKind(String str) {
+        return isEmergencyText(str) ? "emergency" : "public";
+    }
+
+    public static String emergencyDisplayText(String str) {
+        if (str == null) {
+            return "";
+        }
+        return isEmergencyText(str)
+                ? str.substring(EMERGENCY_PREFIX.length()) : str;
+    }
+
+    // Filing for one plain packet: only a broadcast on a public
+    // channel sorts into Emergency. Direct messages and private
+    // channels stay where they were; nothing is duplicated.
+    public static String conversationForPlainPacket(String conversation,
+                                                    String text,
+                                                    boolean publicChannel) {
+        if (publicChannel && isChannelConversation(conversation)
+                && isEmergencyText(text)) {
+            return EMERGENCY_CONVERSATION;
+        }
+        return conversation == null ? "" : conversation;
+    }
+
+    // Wire text for a plain emergency message this phone sends:
+    // prefix first (so the integration and other apps sort it),
+    // then the username stamp, then the words. This is a plain,
+    // unverified message; sending one never makes it verified.
+    public static String emergencyWireText(String username, String body) {
+        String text = emergencyDisplayText(body == null ? "" : body.trim())
+                .trim();
+        String name = username == null ? "" : username.trim();
+        return EMERGENCY_PREFIX + (name.isEmpty() ? text
+                : name + ": " + text);
+    }
+
+    // Verified only on real evidence the caller actually has
+    // (the server history "verified" flag). Mesh-received plain
+    // messages carry no such evidence in this app, so they are
+    // always labelled unverified, plainly.
+    public static String emergencyVerifiedLabel(boolean verifiedEvidence) {
+        return verifiedEvidence ? "Verified" : "Unverified";
+    }
+
+    // ---- v1.26 location attach (explicit tap only) ----
+    // Compact plain coordinates inside the message text itself,
+    // so they travel in locked and plain messages alike and count
+    // toward the byte limit. Format: [loc:49.123456,-57.123456]
+    public static String formatLocation(double lat, double lon) {
+        if (!validPosition(lat, lon)) {
+            return "";
+        }
+        return String.format(Locale.US, "[loc:%.6f,%.6f]", lat, lon);
+    }
+
+    // First [loc:lat,lon] in the text, or null. Invalid or
+    // out-of-range coordinates are not a location.
+    public static double[] parseLocation(String str) {
+        if (str == null) {
+            return null;
+        }
+        int at = str.indexOf("[loc:");
+        while (at >= 0) {
+            int end = str.indexOf(']', at + 5);
+            if (end < 0) {
+                return null;
+            }
+            String inside = str.substring(at + 5, end);
+            int comma = inside.indexOf(',');
+            if (comma > 0) {
+                try {
+                    double lat = Double.parseDouble(
+                            inside.substring(0, comma).trim());
+                    double lon = Double.parseDouble(
+                            inside.substring(comma + 1).trim());
+                    if (validPosition(lat, lon)) {
+                        return new double[]{lat, lon};
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            at = str.indexOf("[loc:", end);
+        }
+        return null;
+    }
+
+    public static String locationLabel(double lat, double lon) {
+        return String.format(Locale.US, "%.6f, %.6f", lat, lon);
+    }
+
+    // Message text with the location attached, or null when the
+    // fix is invalid or the result would pass maxBytes (UTF-8).
+    // Null means: attach nothing, send nothing, say so plainly.
+    public static String appendLocationWithinLimit(String text, double lat,
+                                                   double lon,
+                                                   int maxBytes) {
+        String loc = formatLocation(lat, lon);
+        if (loc.isEmpty() || maxBytes <= 0) {
+            return null;
+        }
+        String base = text == null ? "" : text.trim();
+        String joined = base.isEmpty() ? loc : base + " " + loc;
+        return utf8Bytes(joined) <= maxBytes ? joined : null;
+    }
+
+    // What an attach tap may do next. No permission means ask
+    // first (runtime request); permission but no fix means say
+    // so and attach/send nothing; never attach automatically.
+    public static String locationAttachAction(boolean hasPermission,
+                                              boolean hasFix) {
+        if (!hasPermission) {
+            return "request-permission";
+        }
+        return hasFix ? "attach" : "no-fix";
+    }
+
     public static final class OutQueue {
         private final List<Item> items = new ArrayList();
 

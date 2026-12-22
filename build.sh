@@ -1,9 +1,12 @@
 #!/bin/bash
-# Mesh Messenger v1.24 manual build: no Gradle, no external dependencies.
+# Mesh Messenger v1.26 manual build: no Gradle, no external dependencies.
 # aapt2 (resources) -> javac (against android.jar) -> d8 -> zipalign -> apksigner
 set -euo pipefail
 cd "$(dirname "$0")"
-source ~/Android/env.sh
+if [ -f ~/Android/env.sh ]; then
+  source ~/Android/env.sh
+fi
+ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 BT="$ANDROID_HOME/build-tools/34.0.0"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
 OUT=build
@@ -14,7 +17,7 @@ mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
 "$BT/aapt2" link -o "$OUT/unsigned.apk" -I "$ANDROID_JAR" \
   --manifest app/src/main/AndroidManifest.xml \
   --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 25 --version-name 1.24 "$OUT/res.zip"
+  --version-code 27 --version-name 1.26 "$OUT/res.zip"
 
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -source 17 -target 17 -encoding UTF-8 -cp "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
@@ -36,8 +39,8 @@ STORE_PW=$(grep '^storePassword=' signing.properties | cut -d= -f2-)
 KEY_PW=$(grep '^keyPassword=' signing.properties | cut -d= -f2-)
 "$BT/apksigner" sign --ks mesh-messenger.keystore --ks-key-alias mesh-messenger \
   --ks-pass "pass:$STORE_PW" --key-pass "pass:$KEY_PW" \
-  --out MeshMessenger-v1.24.apk "$OUT/aligned.apk"
-"$BT/apksigner" verify --verbose MeshMessenger-v1.24.apk
-"$BT/aapt2" dump badging MeshMessenger-v1.24.apk | sed -n "1,25p"
-sha256sum MeshMessenger-v1.24.apk
-ls -lh MeshMessenger-v1.24.apk
+  --out MeshMessenger-LockedGroups-v1.26.apk "$OUT/aligned.apk"
+"$BT/apksigner" verify --verbose MeshMessenger-LockedGroups-v1.26.apk
+"$BT/aapt2" dump badging MeshMessenger-LockedGroups-v1.26.apk | sed -n "1,25p"
+sha256sum MeshMessenger-LockedGroups-v1.26.apk
+ls -lh MeshMessenger-LockedGroups-v1.26.apk

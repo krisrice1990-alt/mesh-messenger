@@ -731,6 +731,95 @@ public final class UnitChecks {
                         && "".equals(Logic.normalizeBleAddress("  ")));
 
 
+
+        // ---- v1.26 emergency block ----
+        check("emergency prefix exact sort and strip",
+                "emergency".equals(Logic.classifyPlainKind(
+                        "EMERGENCY: bridge out"))
+                && "bridge out".equals(Logic.emergencyDisplayText(
+                        "EMERGENCY: bridge out"))
+                && "public".equals(Logic.classifyPlainKind("hello"))
+                && "hello".equals(Logic.emergencyDisplayText("hello")));
+        check("emergency prefix case-insensitive like integration",
+                Logic.isEmergencyText("emergency: flood")
+                && "flood".equals(Logic.emergencyDisplayText(
+                        "emergency: flood"))
+                && Logic.isEmergencyText("Emergency: flood"));
+        check("emergency needs prefix at start with space",
+                !Logic.isEmergencyText("EMERGENCY:bridge")
+                && !Logic.isEmergencyText("Name: EMERGENCY: bridge")
+                && !Logic.isEmergencyText(" EMERGENCY: bridge")
+                && !Logic.isEmergencyText(null));
+        check("emergency filing public channel only, no duplicate",
+                Logic.EMERGENCY_CONVERSATION.equals(
+                        Logic.conversationForPlainPacket(
+                                "channel:0", "EMERGENCY: fire", true))
+                && "channel:1".equals(Logic.conversationForPlainPacket(
+                        "channel:1", "EMERGENCY: fire", false))
+                && Logic.nodeConversation(sender).equals(
+                        Logic.conversationForPlainPacket(
+                                Logic.nodeConversation(sender),
+                                "EMERGENCY: fire", true))
+                && "channel:0".equals(Logic.conversationForPlainPacket(
+                        "channel:0", "plain hello", true)));
+        check("emergency wire prefix first, name after, no double prefix",
+                "EMERGENCY: Alex: bridge out".equals(
+                        Logic.emergencyWireText("Alex", "bridge out"))
+                && "EMERGENCY: Alex: bridge out".equals(
+                        Logic.emergencyWireText("Alex",
+                                "EMERGENCY: bridge out"))
+                && "EMERGENCY: bridge out".equals(
+                        Logic.emergencyWireText("", "bridge out")));
+        check("emergency verified only on evidence",
+                "Verified".equals(Logic.emergencyVerifiedLabel(true))
+                && "Unverified".equals(Logic.emergencyVerifiedLabel(false)));
+
+        // ---- v1.26 location attach ----
+        check("location format compact plain coordinates",
+                "[loc:49.182800,-57.415400]".equals(
+                        Logic.formatLocation(49.1828d, -57.4154d))
+                && Logic.formatLocation(0.0d, 0.0d).isEmpty()
+                && Logic.formatLocation(91.0d, 0.0d).isEmpty()
+                && Logic.formatLocation(Double.NaN, 0.0d).isEmpty());
+        double[] parsedLoc = Logic.parseLocation(
+                "meet here [loc:49.182800,-57.415400] please");
+        check("location parse roundtrip",
+                parsedLoc != null
+                && Math.abs(parsedLoc[0] - 49.1828d) < 1.0e-9d
+                && Math.abs(parsedLoc[1] + 57.4154d) < 1.0e-9d
+                && Logic.parseLocation("no location") == null);
+        check("location parse rejects bad coordinates",
+                Logic.parseLocation("[loc:999,999]") == null
+                && Logic.parseLocation("[loc:abc,def]") == null
+                && Logic.parseLocation("[loc:49.1]") == null
+                && Logic.parseLocation(null) == null);
+        String withLoc = Logic.appendLocationWithinLimit(
+                "help", 49.1828d, -57.4154d, 114);
+        check("location appended within locked 114 limit",
+                "help [loc:49.182800,-57.415400]".equals(withLoc)
+                && Logic.utf8Bytes(withLoc) <= 114);
+        StringBuilder longLocText = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            longLocText.append('x');
+        }
+        check("location over locked limit refused, nothing attached",
+                Logic.appendLocationWithinLimit(
+                        longLocText.toString(), 49.1828d, -57.4154d,
+                        114) == null
+                && Logic.appendLocationWithinLimit(
+                        "help", 0.0d, 0.0d, 114) == null);
+        check("location byte limit counts utf8 bytes",
+                Logic.appendLocationWithinLimit(
+                        "éééééééééééééééééééééééééééééééééééééééééééééééééééé",
+                        49.1828d, -57.4154d, 114) == null);
+        check("location attach permission logic, never automatic",
+                "request-permission".equals(
+                        Logic.locationAttachAction(false, true))
+                && "request-permission".equals(
+                        Logic.locationAttachAction(false, false))
+                && "no-fix".equals(Logic.locationAttachAction(true, false))
+                && "attach".equals(Logic.locationAttachAction(true, true)));
+
         System.out.println("ALL " + passed + " UNIT CHECKS PASSED");
     }
 
