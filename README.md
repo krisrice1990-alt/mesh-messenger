@@ -17,39 +17,45 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - Separate chats like the integration's Mesh Chat: a conversation list with **Channels** and **Direct messages** sections, search, last-message previews, and unread markers. Tap a row to open that chat.
 - Node map: nodes that report a position are plotted on OpenStreetMap tiles, with a list fallback for nodes without GPS. Tap a node for last heard, hops, battery, and signal details, or jump straight to its separate chat.
 - **Username stamp.** Type a username once; it is stamped on your outgoing plain messages so people know who is messaging. The username is display only and is stored on the phone.
-- **Emergency block.** Plain `EMERGENCY: ` messages on the public channel file in their own Emergency block (prefix removed, not duplicated in the public chat) and show as **Unverified** — anyone can type the prefix. A warning shows **Verified** only in server emergency history when the server record itself says verified. Sending from the Emergency block goes plain on the public channel and is unverified.
-- **Locked groups.** Separate from the at-home connection above: log in to the node-network server (Settings → Locked groups) with a full username and password, any characters, over https only — no login means no connection to that server, no server groups, no server history, and no sending through the server. After login the server shows only your own locked groups; tap one to read its history and send to it through the server (108 bytes max that way), or open public / emergency server history. Locked group messages are also locked in the app (MLG1) with keys from a provisioning bundle the admin gives you; paste the bundle in the app. Locked messages over the mesh are 114 bytes max and travel on the private transport channel you pick in the app.
-- **Private chat.** After server login, request a private locked chat by exact username or email (no list of people; the server never confirms whether an account exists). The other person accepts or declines, either side can block or end it, and requests expire after 7 days. The request list shows who each request is from or to (the server sends the direction and the other person's name, never their email). It is a locked group of two with its own history; location attach works there too. Save your own lookup details in the app so people can find you: the username must match your Home Assistant login username exactly (you cannot claim a different username), and saving an email emails you a one-time verification token — the email is not active for private-chat lookup or recovery until you type that token in the app and tap **Verify email**. No token or it expired (one hour, works once)? Type your email in the box, then **Email me a new token** saves the details again and emails a new one — with the email box blank it emails nothing and says so.
-- **Forgot password / username.** On the Locked groups screen, using the https server address: the server emails recovery instructions to the address on file and answers the same either way. A reset token lasts one hour and works once; new passwords are 10+ characters, any characters.
-- **Roles.** Your role in each group (head, deputy, or worker) shows from the server. Workers get chats only; heads and deputies run their own group on the server setup page, which the app can open.
+- **Emergency block.** Plain `EMERGENCY: ` messages on the public channel file in their own Emergency block (prefix removed, not duplicated in the public chat). A warning shows **Verified** only when it carries a valid server signature (checked against the server public key from your bundle); anything else is **Unverified** — anyone can type the prefix. Sending from the Emergency block goes plain on the public channel and is unverified.
+- **Locked groups.** Offline, Meshtastic only: **no login, no
+  internet, no history fetch.** Locked messages travel the mesh
+  only — sending is mesh uplink, receiving is the server-signed
+  mesh downlink, and the app and the integration connect to each
+  other over Meshtastic, never the internet. Messages are locked
+  in the app (MLG2) with keys from a provisioning bundle the
+  admin/head gives you offline; paste the bundle in the app
+  (Settings → Locked groups). That bundle is your whole
+  credential. Whole messages cap at 304 bytes and split into
+  parts automatically on the private transport channel you pick
+  in the app. A relay that is not signed by the server is dropped
+  and never shown. Internet/Starlink is backup backhaul only for
+  a node segment that drops off the mesh — the app never uses it.
+- **Private chat.** An admin/head creates it and gives both
+  people their bundles offline; paste yours in like any locked
+  group. No lookup, no request, no account. It is a locked group
+  of two; location attach works there too.
+- **Roles.** Heads and deputies run their own group on the local
+  server setup page (Home Assistant login, admin/head only).
+  Workers need no login at all — bundle plus mesh is everything.
 - **Location attach.** Tap 📍 in a chat or locked group to attach your current coordinates to that message. It only happens on that tap, counts toward the byte limit, and sends only when you tap Send. No permission or no fix attaches and sends nothing.
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
 
-## Version 1.29
+## Version 1.30
 
-Presence check-in: while logged in to the node-network server, the
-app quietly says "I'm here" on login, when you come back to the app,
-and every 2 minutes. That is all it sends — no location, no message
-content. It lets the server skip relaying locked chat back over the
-mesh when everybody in the group is online reading off the server;
-if anyone has not checked in recently (offline, app closed, radio
-only), the server relays over the mesh like before, so field
-members still get it without internet. Check-in stops on logout
-and fails silently offline. Source only in this change — no APK,
-original signing key is not on the build machine. Not live-proven
-yet.
-
-## Version 1.28
-
-Email verification in the app (token entry + Verify email, resend by
-saving lookup details again with your email typed in the box — a
-blank email box emails no token and the app says so plainly) and
-plain username wording: the lookup username must match your Home
-Assistant login username exactly. Source
-only in this change — no APK is included, because the original signing
-key is not on the build machine and a new key would not install over
-the existing app. Not live-proven yet.
+MLG2 signed relay: the app verifies the server's Ed25519 signature
+on every relayed locked message and drops forged/unsigned relays
+with a plain notice. Long locked messages up to 304 bytes split
+into parts automatically, both ways. Server-signed emergency
+warnings show Verified on the mesh. Offline scope applied in
+full: presence check-in, server login, history fetch, contact/
+email-verify, private-chat request/lookup, and recovery are
+removed. Locked sending is mesh uplink only, receiving is the
+signed mesh downlink, bundle paste is the only provisioning. **Ask the
+admin for a fresh bundle after upgrading** — old bundles no longer
+work. Source only — no APK, original signing key is not on the
+build machine. Not live-proven yet.
 
 ## Build
 

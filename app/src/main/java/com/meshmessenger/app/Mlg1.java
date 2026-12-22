@@ -9,9 +9,13 @@ import java.util.Base64;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-// MLG1 locked-group wire protocol, exactly as the node-network
+// MLG2 locked-group wire protocol, exactly as the node-network
 // server integration defines it (docs/PROTOCOL.md there):
-// MLG1:<base85(header || nonce || ChaCha20-Poly1305 ciphertext+tag)>
+// MLG2:<base85(header || nonce || ChaCha20-Poly1305 ciphertext+tag
+//              || Ed25519 signature on downlinks)>
+// Downlinks are signed by the server: the group key alone would
+// let any member forge a relay with another member's name, so an
+// unsigned or bad-signature relay is dropped, never shown.
 // Pure Java, no dependencies: platform ChaCha20-Poly1305 needs
 // API 28 and this app supports API 26, so the AEAD, HKDF-SHA256
 // and base85 are implemented here and proven against independent
@@ -20,12 +24,18 @@ public final class Mlg1 {
     private Mlg1() {
     }
 
-    public static final String PREFIX = "MLG1:";
+    public static final String PREFIX = "MLG2:";
     public static final int KIND_UPLINK = 1;
     public static final int KIND_DOWNLINK = 2;
     public static final int KIND_KEY_UPDATE = 3;
     public static final int MAX_PLAINTEXT = 114;
-    public static final int MAX_DOWNLINK_TEXT = 108;
+    // Signed downlink chunk: 114 - 64 signature - 12 meta = 38.
+    public static final int MAX_DOWNLINK_CHUNK = 38;
+    public static final int MAX_UPLINK_CHUNK = 108;
+    public static final int MAX_PARTS = 8;
+    public static final int MAX_MESSAGE_BYTES =
+            MAX_PARTS * MAX_DOWNLINK_CHUNK; // 304, both directions
+    public static final int SIGNATURE_BYTES = 64;
 
     public static final class Envelope {
         public int kind;
@@ -35,6 +45,7 @@ public final class Mlg1 {
         public long counter;
         public byte[] nonce;
         public byte[] ciphertext; // includes 16-byte Poly1305 tag
+        public byte[] signature; // downlinks only, else empty
         public byte[] header;
     }
 
@@ -80,21 +91,21 @@ public final class Mlg1 {
     public static byte[] uplinkKey(byte[] groupKey, byte[] memberSecret,
                                    byte[] groupTag, int memberId, int epoch) {
         return hkdf(memberSecret, groupKey, concat(
-                "mlg1/uplink/".getBytes(StandardCharsets.UTF_8),
+                "mlg2/uplink/".getBytes(StandardCharsets.UTF_8),
                 groupTag, u16(memberId), u16(epoch)));
     }
 
     public static byte[] downlinkKey(byte[] groupKey, byte[] groupTag,
                                      int epoch) {
         return hkdf(groupKey, null, concat(
-                "mlg1/downlink/".getBytes(StandardCharsets.UTF_8),
+                "mlg2/downlink/".getBytes(StandardCharsets.UTF_8),
                 groupTag, u16(epoch)));
     }
 
     public static byte[] keyUpdateKey(byte[] memberSecret, byte[] groupTag,
                                       int memberId, int epoch) {
         return hkdf(memberSecret, null, concat(
-                "mlg1/key-update/".getBytes(StandardCharsets.UTF_8),
+                "mlg2/key-update/".getBytes(StandardCharsets.UTF_8),
                 groupTag, u16(memberId), u16(epoch)));
     }
 
@@ -103,7 +114,7 @@ public final class Mlg1 {
     private static byte[] header(int kind, byte[] groupTag, int memberId,
                                  int epoch, long counter) {
         byte[] h = new byte[14];
-        h[0] = 1;
+        h[0] = 2;
         h[1] = (byte) kind;
         System.arraycopy(groupTag, 0, h, 2, 4);
         h[6] = (byte) (memberId >> 8);
@@ -141,21 +152,45 @@ public final class Mlg1 {
         return PREFIX + b85Encode(concat(header, nonce, ct));
     }
 
-    public static String sealUplink(byte[] groupKey, byte[] memberSecret,
-                                    byte[] groupTag, int memberId, int epoch,
-                                    long counter, String text) {
+    // Splits one whole message into uplink part envelopes.
+    // Counters run firstCounter, +1, ... one per part; messageId
+    // ties the parts together at the server.
+    public static java.util.List<String> sealUplinkParts(
+            byte[] groupKey, byte[] memberSecret, byte[] groupTag,
+            int memberId, int epoch, long firstCounter, long messageId,
+            String text) {
         byte[] plain = text.getBytes(StandardCharsets.UTF_8);
-        if (plain.length > MAX_PLAINTEXT) {
-            throw new IllegalArgumentException("message too long: "
-                    + plain.length + " bytes, max " + MAX_PLAINTEXT
-                    + " bytes in one locked message");
+        if (plain.length == 0) {
+            throw new IllegalArgumentException("Type a message first.");
         }
-        return seal(KIND_UPLINK, groupTag, memberId, epoch, counter,
-                uplinkKey(groupKey, memberSecret, groupTag, memberId, epoch),
-                plain);
+        if (plain.length > MAX_MESSAGE_BYTES) {
+            throw new IllegalArgumentException("Too long for one locked "
+                    + "message: " + plain.length + " bytes, max "
+                    + MAX_MESSAGE_BYTES + " bytes. Shorten it.");
+        }
+        int count = (plain.length + MAX_UPLINK_CHUNK - 1)
+                / MAX_UPLINK_CHUNK;
+        java.util.List<String> out = new java.util.ArrayList<>();
+        byte[] key = uplinkKey(groupKey, memberSecret, groupTag,
+                memberId, epoch);
+        for (int i = 0; i < count; i++) {
+            int off = i * MAX_UPLINK_CHUNK;
+            int take = Math.min(MAX_UPLINK_CHUNK, plain.length - off);
+            byte[] part = new byte[6 + take];
+            part[0] = (byte) (messageId >> 24);
+            part[1] = (byte) (messageId >> 16);
+            part[2] = (byte) (messageId >> 8);
+            part[3] = (byte) messageId;
+            part[4] = (byte) i;
+            part[5] = (byte) count;
+            System.arraycopy(plain, off, part, 6, take);
+            out.add(seal(KIND_UPLINK, groupTag, memberId, epoch,
+                    firstCounter + i, key, part));
+        }
+        return out;
     }
 
-    // Returns null when the text is not an MLG1 envelope at all;
+    // Returns null when the text is not an MLG2 envelope at all;
     // throws IllegalArgumentException when it claims to be one but
     // is malformed.
     public static Envelope parse(String text) {
@@ -166,7 +201,7 @@ public final class Mlg1 {
         if (raw.length < 14 + 12 + 16) {
             throw new IllegalArgumentException("envelope too short");
         }
-        if (raw[0] != 1) {
+        if (raw[0] != 2) {
             throw new IllegalArgumentException("unsupported envelope version");
         }
         int kind = raw[1] & 0xff;
@@ -184,6 +219,15 @@ public final class Mlg1 {
         e.header = Arrays.copyOfRange(raw, 0, 14);
         e.nonce = Arrays.copyOfRange(raw, 14, 26);
         e.ciphertext = Arrays.copyOfRange(raw, 26, raw.length);
+        e.signature = new byte[0];
+        if (kind == KIND_DOWNLINK
+                && e.ciphertext.length > SIGNATURE_BYTES + 16) {
+            e.signature = Arrays.copyOfRange(e.ciphertext,
+                    e.ciphertext.length - SIGNATURE_BYTES,
+                    e.ciphertext.length);
+            e.ciphertext = Arrays.copyOf(e.ciphertext,
+                    e.ciphertext.length - SIGNATURE_BYTES);
+        }
         return e;
     }
 
@@ -195,15 +239,35 @@ public final class Mlg1 {
     public static final class Downlink {
         public int senderMemberId;
         public long timestamp;
-        public String text = "";
+        public long messageId;
+        public int partIndex;
+        public int partCount;
+        public byte[] chunk = new byte[0];
     }
 
-    public static Downlink openDownlink(Envelope e, byte[] groupKey) {
-        if (e.kind != KIND_DOWNLINK) {
+    // True only for a relay the server actually signed.
+    public static boolean verifyDownlink(Envelope e,
+                                         byte[] serverPublicKey) {
+        if (e == null || e.kind != KIND_DOWNLINK
+                || serverPublicKey == null
+                || serverPublicKey.length != 32) {
+            return false;
+        }
+        byte[] body = concat("mlg2/downlink".getBytes(
+                StandardCharsets.UTF_8), e.header, e.nonce, e.ciphertext);
+        return ed25519Verify(serverPublicKey, e.signature, body);
+    }
+
+    // Verifies the server signature first, then opens. Null means
+    // forged/unsigned/damaged: caller drops it, never shows it.
+    public static Downlink openDownlink(Envelope e, byte[] groupKey,
+                                        byte[] serverPublicKey) {
+        if (e.kind != KIND_DOWNLINK
+                || !verifyDownlink(e, serverPublicKey)) {
             return null;
         }
         byte[] plain = open(e, downlinkKey(groupKey, e.groupTag, e.epoch));
-        if (plain == null || plain.length < 6) {
+        if (plain == null || plain.length < 12) {
             return null;
         }
         Downlink d = new Downlink();
@@ -211,9 +275,54 @@ public final class Mlg1 {
         d.timestamp = ((long) (plain[2] & 0xff) << 24)
                 | ((long) (plain[3] & 0xff) << 16)
                 | ((long) (plain[4] & 0xff) << 8) | (plain[5] & 0xff);
-        d.text = new String(plain, 6, plain.length - 6,
-                StandardCharsets.UTF_8);
+        d.messageId = ((long) (plain[6] & 0xff) << 24)
+                | ((long) (plain[7] & 0xff) << 16)
+                | ((long) (plain[8] & 0xff) << 8) | (plain[9] & 0xff);
+        d.partIndex = plain[10] & 0xff;
+        d.partCount = plain[11] & 0xff;
+        d.chunk = Arrays.copyOfRange(plain, 12, plain.length);
         return d;
+    }
+
+    // ---- signed emergency warnings --------------------------------
+    // Wire after "EMERGENCY: ": "<text> [sig:<80 base85 chars>]".
+    // Signature costs 87 wire bytes; warning text caps at 102.
+
+    public static String stripEmergencySignature(String text) {
+        if (text == null) {
+            return "";
+        }
+        int at = text.lastIndexOf(" [sig:");
+        if (at >= 0 && text.endsWith("]")
+                && text.length() - at == 6 + 80 + 1) {
+            return text.substring(0, at);
+        }
+        return text;
+    }
+
+    // text is the part after "EMERGENCY: ".
+    public static boolean verifyEmergency(String text,
+                                          byte[] serverPublicKey) {
+        if (text == null || serverPublicKey == null
+                || serverPublicKey.length != 32) {
+            return false;
+        }
+        int at = text.lastIndexOf(" [sig:");
+        if (at < 0 || !text.endsWith("]")
+                || text.length() - at != 6 + 80 + 1) {
+            return false;
+        }
+        byte[] sig;
+        try {
+            sig = b85Decode(text.substring(at + 6, text.length() - 1));
+        } catch (IllegalArgumentException bad) {
+            return false;
+        }
+        String warning = text.substring(0, at);
+        byte[] body = concat("mlg2/emergency\0".getBytes(
+                StandardCharsets.UTF_8),
+                warning.getBytes(StandardCharsets.UTF_8));
+        return ed25519Verify(serverPublicKey, sig, body);
     }
 
     public static byte[] openKeyUpdate(Envelope e, byte[] memberSecret) {
@@ -236,30 +345,33 @@ public final class Mlg1 {
         public int memberId;
         public String memberName = "";
         public byte[] memberSecret;
+        public byte[] serverPublicKey;
     }
 
     // Validates a pasted provisioning bundle. Returns null and fills
     // error[0] with a plain reason. Secrets are never put in errors.
     public static Bundle parseBundle(String json, String[] error) {
         String s = json == null ? "" : json.trim();
-        if (!"mlg1-provisioning".equals(
-                NodeServerLogic.jsonString(s, "format"))) {
+        if (!"mlg2-provisioning".equals(
+                JsonMini.jsonString(s, "format"))) {
             error[0] = "That is not a locked-group provisioning bundle.";
             return null;
         }
         Bundle b = new Bundle();
-        b.groupTagHex = NodeServerLogic.jsonString(s, "group_tag")
+        b.groupTagHex = JsonMini.jsonString(s, "group_tag")
                 .toLowerCase(java.util.Locale.ROOT);
         b.groupTag = hexDecode(b.groupTagHex);
-        b.groupName = NodeServerLogic.jsonString(s, "group_name");
-        b.epoch = (int) NodeServerLogic.jsonLong(s, "epoch", 0);
-        b.memberId = (int) NodeServerLogic.jsonLong(s, "member_id", 0);
-        b.memberName = NodeServerLogic.jsonString(s, "member_name");
+        b.groupName = JsonMini.jsonString(s, "group_name");
+        b.epoch = (int) JsonMini.jsonLong(s, "epoch", 0);
+        b.memberId = (int) JsonMini.jsonLong(s, "member_id", 0);
+        b.memberName = JsonMini.jsonString(s, "member_name");
         try {
             b.groupKey = Base64.getDecoder().decode(
-                    NodeServerLogic.jsonString(s, "group_key"));
+                    JsonMini.jsonString(s, "group_key"));
             b.memberSecret = Base64.getDecoder().decode(
-                    NodeServerLogic.jsonString(s, "member_secret"));
+                    JsonMini.jsonString(s, "member_secret"));
+            b.serverPublicKey = Base64.getDecoder().decode(
+                    JsonMini.jsonString(s, "server_public_key"));
         } catch (IllegalArgumentException e) {
             error[0] = "That bundle's keys are damaged. Ask for a fresh bundle.";
             return null;
@@ -267,9 +379,10 @@ public final class Mlg1 {
         if (b.groupTag == null || b.groupTag.length != 4
                 || b.groupName.isEmpty() || b.epoch < 1 || b.epoch > 0xffff
                 || b.memberId < 1 || b.memberId > 0xffff
-                || b.groupKey.length != 32 || b.memberSecret.length != 32) {
-            error[0] = "That bundle is incomplete or damaged. "
-                    + "Ask for a fresh bundle.";
+                || b.groupKey.length != 32 || b.memberSecret.length != 32
+                || b.serverPublicKey.length != 32) {
+            error[0] = "That bundle is incomplete or damaged (old "
+                    + "bundles no longer work). Ask for a fresh bundle.";
             return null;
         }
         error[0] = "";
@@ -298,6 +411,172 @@ public final class Mlg1 {
             out[i] = (byte) ((hi << 4) | lo);
         }
         return out;
+    }
+
+    // ---- Ed25519 verify (RFC 8032, verify only) -------------------
+    // Pure Java: platform Ed25519 needs a newer API than this app
+    // supports. Extended twisted-Edwards coordinates, BigInteger
+    // field math. Proven against RFC 8032 vectors in LockedChecks.
+
+    private static final BigInteger ED_P = BigInteger.ONE
+            .shiftLeft(255).subtract(BigInteger.valueOf(19));
+    private static final BigInteger ED_L = BigInteger.ONE
+            .shiftLeft(252).add(new BigInteger(
+                    "27742317777372353535851937790883648493"));
+    private static final BigInteger ED_D = new BigInteger(
+            "37095705934669439343138083508754565189542113879843219016388785533085940283555");
+    private static final BigInteger ED_I = BigInteger.TWO
+            .modPow(ED_P.subtract(BigInteger.ONE)
+                    .shiftRight(2), ED_P);
+
+    private static BigInteger edMod(BigInteger v) {
+        BigInteger r = v.mod(ED_P);
+        return r;
+    }
+
+    private static final class EdPoint {
+        final BigInteger x;
+        final BigInteger y;
+        final BigInteger z;
+        final BigInteger t;
+
+        EdPoint(BigInteger x, BigInteger y, BigInteger z, BigInteger t) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.t = t;
+        }
+    }
+
+    private static EdPoint edFromAffine(BigInteger x, BigInteger y) {
+        return new EdPoint(x, y, BigInteger.ONE, edMod(x.multiply(y)));
+    }
+
+    private static EdPoint edBase() {
+        BigInteger by = edMod(BigInteger.valueOf(4)
+                .multiply(BigInteger.valueOf(5).modInverse(ED_P)));
+        BigInteger bx = edRecoverX(by, 0);
+        return edFromAffine(bx, by);
+    }
+
+    private static BigInteger edRecoverX(BigInteger y, int sign) {
+        BigInteger y2 = edMod(y.multiply(y));
+        BigInteger xx = edMod(y2.subtract(BigInteger.ONE)
+                .multiply(edMod(ED_D.multiply(y2).add(BigInteger.ONE))
+                        .modInverse(ED_P)));
+        BigInteger x = xx.modPow(
+                ED_P.add(BigInteger.valueOf(3)).shiftRight(3), ED_P);
+        if (!edMod(x.multiply(x)).equals(xx)) {
+            x = edMod(x.multiply(ED_I));
+        }
+        if (!edMod(x.multiply(x)).equals(xx)) {
+            return null;
+        }
+        if (x.testBit(0) != (sign == 1)) {
+            x = ED_P.subtract(x);
+        }
+        return x;
+    }
+
+    private static EdPoint edDecompress(byte[] bytes) {
+        if (bytes == null || bytes.length != 32) {
+            return null;
+        }
+        byte[] le = bytes.clone();
+        int sign = (le[31] >> 7) & 1;
+        le[31] &= 0x7f;
+        BigInteger y = new BigInteger(1, reversed(le));
+        if (y.compareTo(ED_P) >= 0) {
+            return null;
+        }
+        BigInteger x = edRecoverX(y, sign);
+        return x == null ? null : edFromAffine(x, y);
+    }
+
+    private static EdPoint edAdd(EdPoint p1, EdPoint p2) {
+        BigInteger a = edMod(p1.y.subtract(p1.x)
+                .multiply(p2.y.subtract(p2.x)));
+        BigInteger b = edMod(p1.y.add(p1.x)
+                .multiply(p2.y.add(p2.x)));
+        BigInteger c = edMod(BigInteger.TWO.multiply(ED_D)
+                .multiply(p1.t).multiply(p2.t));
+        BigInteger d = edMod(BigInteger.TWO
+                .multiply(p1.z).multiply(p2.z));
+        BigInteger e = edMod(b.subtract(a));
+        BigInteger f = edMod(d.subtract(c));
+        BigInteger g = edMod(d.add(c));
+        BigInteger h = edMod(b.add(a));
+        return new EdPoint(edMod(e.multiply(f)), edMod(g.multiply(h)),
+                edMod(f.multiply(g)), edMod(e.multiply(h)));
+    }
+
+    private static EdPoint edDouble(EdPoint p1) {
+        BigInteger a = edMod(p1.x.multiply(p1.x));
+        BigInteger b = edMod(p1.y.multiply(p1.y));
+        BigInteger c = edMod(BigInteger.TWO
+                .multiply(p1.z).multiply(p1.z));
+        BigInteger d = edMod(a.negate());
+        BigInteger e = edMod(p1.x.add(p1.y).multiply(p1.x.add(p1.y))
+                .subtract(a).subtract(b));
+        BigInteger g = edMod(d.add(b));
+        BigInteger f = edMod(g.subtract(c));
+        BigInteger h = edMod(d.subtract(b));
+        return new EdPoint(edMod(e.multiply(f)), edMod(g.multiply(h)),
+                edMod(f.multiply(g)), edMod(e.multiply(h)));
+    }
+
+    private static EdPoint edScalarMult(EdPoint point, BigInteger scalar) {
+        EdPoint result = edFromAffine(BigInteger.ZERO, BigInteger.ONE);
+        EdPoint addend = point;
+        BigInteger k = scalar;
+        while (k.signum() > 0) {
+            if (k.testBit(0)) {
+                result = edAdd(result, addend);
+            }
+            addend = edDouble(addend);
+            k = k.shiftRight(1);
+        }
+        return result;
+    }
+
+    private static boolean edEqual(EdPoint p1, EdPoint p2) {
+        return edMod(p1.x.multiply(p2.z))
+                .equals(edMod(p2.x.multiply(p1.z)))
+                && edMod(p1.y.multiply(p2.z))
+                        .equals(edMod(p2.y.multiply(p1.z)));
+    }
+
+    public static boolean ed25519Verify(byte[] publicKey, byte[] signature,
+                                        byte[] message) {
+        try {
+            if (publicKey == null || publicKey.length != 32
+                    || signature == null
+                    || signature.length != SIGNATURE_BYTES) {
+                return false;
+            }
+            EdPoint a = edDecompress(publicKey);
+            EdPoint r = edDecompress(
+                    Arrays.copyOfRange(signature, 0, 32));
+            if (a == null || r == null) {
+                return false;
+            }
+            BigInteger s = new BigInteger(1, reversed(
+                    Arrays.copyOfRange(signature, 32, 64)));
+            if (s.compareTo(ED_L) >= 0) {
+                return false;
+            }
+            MessageDigest sha = MessageDigest.getInstance("SHA-512");
+            sha.update(signature, 0, 32);
+            sha.update(publicKey);
+            sha.update(message);
+            BigInteger k = new BigInteger(1,
+                    reversed(sha.digest())).mod(ED_L);
+            EdPoint left = edScalarMult(edBase(), s);
+            EdPoint right = edAdd(r, edScalarMult(a, k));
+            return edEqual(left, right);
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     // ---- base85 (Python b85 alphabet) -------------------------------

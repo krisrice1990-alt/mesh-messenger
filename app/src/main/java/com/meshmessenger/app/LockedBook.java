@@ -30,6 +30,7 @@ public final class LockedBook {
         public int memberId;
         public String memberName = "";
         public byte[] memberSecret;
+        public byte[] serverPublicKey;
         public long nextCounter = 1;
         public long maxSeenDownlink = 0;
         public final List<Long> seenDownlinks = new ArrayList<>();
@@ -43,7 +44,92 @@ public final class LockedBook {
         public String envelope = "";
         public String text = "";
         public long ts;
+        public long messageId;
     }
+
+    // Part reassembly for signed downlinks. Bounded: at most 64
+    // sets, incomplete sets expire after 10 minutes, a conflicting
+    // part drops the whole set. Nothing partial is ever filed.
+    static final class PartAssembler {
+        static final long TIMEOUT_SECONDS = 600;
+        static final int MAX_SETS = 64;
+        final Map<String, Object[]> sets = new LinkedHashMap<>();
+        long droppedSets = 0;
+        long expiredSets = 0;
+
+        // Returns whole message bytes on completion, else null.
+        byte[] add(String key, int partIndex, int partCount,
+                   byte[] chunk, long nowSeconds) {
+            java.util.Iterator<Map.Entry<String, Object[]>> it =
+                    sets.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, Object[]> e = it.next();
+                if (nowSeconds - (Long) e.getValue()[2]
+                        > TIMEOUT_SECONDS) {
+                    it.remove();
+                    expiredSets++;
+                }
+            }
+            if (partCount < 1 || partCount > Mlg1.MAX_PARTS
+                    || partIndex < 0 || partIndex >= partCount
+                    || chunk.length > Mlg1.MAX_DOWNLINK_CHUNK) {
+                sets.remove(key);
+                droppedSets++;
+                return null;
+            }
+            Object[] entry = sets.get(key);
+            if (entry == null) {
+                if (sets.size() >= MAX_SETS) {
+                    String oldest = sets.keySet().iterator().next();
+                    sets.remove(oldest);
+                    expiredSets++;
+                }
+                entry = new Object[]{partCount,
+                        new java.util.HashMap<Integer, byte[]>(),
+                        nowSeconds, 0};
+                sets.put(key, entry);
+            }
+            if ((Integer) entry[0] != partCount) {
+                sets.remove(key);
+                droppedSets++;
+                return null;
+            }
+            @SuppressWarnings("unchecked")
+            Map<Integer, byte[]> parts =
+                    (Map<Integer, byte[]>) entry[1];
+            byte[] existing = parts.get(partIndex);
+            if (existing != null) {
+                if (java.util.Arrays.equals(existing, chunk)) {
+                    return null; // duplicate part
+                }
+                sets.remove(key); // conflicting part kills the set
+                droppedSets++;
+                return null;
+            }
+            parts.put(partIndex, chunk);
+            entry[3] = (Integer) entry[3] + chunk.length;
+            if ((Integer) entry[3] > Mlg1.MAX_MESSAGE_BYTES) {
+                sets.remove(key);
+                droppedSets++;
+                return null;
+            }
+            if (parts.size() < partCount) {
+                return null;
+            }
+            java.io.ByteArrayOutputStream whole =
+                    new java.io.ByteArrayOutputStream();
+            for (int i = 0; i < partCount; i++) {
+                byte[] part = parts.get(i);
+                whole.write(part, 0, part.length);
+            }
+            sets.remove(key);
+            return whole.toByteArray();
+        }
+    }
+
+    final PartAssembler downlinkParts = new PartAssembler();
+    public long forgedRelayDropped = 0;
+    public byte[] serverPublicKey;
 
     public final Map<String, Group> groups = new LinkedHashMap<>();
     public final List<Pending> pending = new ArrayList<>();
@@ -64,6 +150,8 @@ public final class LockedBook {
         g.memberId = b.memberId;
         g.memberName = b.memberName;
         g.memberSecret = b.memberSecret;
+        g.serverPublicKey = b.serverPublicKey;
+        this.serverPublicKey = b.serverPublicKey;
         g.notice = "";
         if (!b.memberName.isEmpty()) {
             g.memberNames.put(b.memberId, b.memberName);
@@ -80,20 +168,23 @@ public final class LockedBook {
     // is taken from the group and advanced here; the caller must
     // persist the book before the envelope goes on the radio, so a
     // restart can never reuse a counter.
-    public Pending sealOutgoing(Group g, String text, long nowSeconds) {
+    public java.util.List<Pending> sealOutgoing(Group g, String text,
+                                                long nowSeconds) {
         byte[] plain = text.getBytes(StandardCharsets.UTF_8);
         if (plain.length == 0) {
             throw new IllegalArgumentException("Type a message first.");
         }
-        if (plain.length > Mlg1.MAX_PLAINTEXT) {
+        if (plain.length > Mlg1.MAX_MESSAGE_BYTES) {
             throw new IllegalArgumentException("Too long for one locked "
                     + "message: " + plain.length + " bytes, max "
-                    + Mlg1.MAX_PLAINTEXT + " bytes. Shorten it.");
+                    + Mlg1.MAX_MESSAGE_BYTES + " bytes. Shorten it.");
         }
-        long counter = g.nextCounter;
-        g.nextCounter = counter + 1;
-        String envelope = Mlg1.sealUplink(g.groupKey, g.memberSecret,
-                Mlg1.hexDecode(g.tagHex), g.memberId, g.epoch, counter, text);
+        long firstCounter = g.nextCounter;
+        long messageId = firstCounter;
+        java.util.List<String> envelopes = Mlg1.sealUplinkParts(
+                g.groupKey, g.memberSecret, Mlg1.hexDecode(g.tagHex),
+                g.memberId, g.epoch, firstCounter, messageId, text);
+        g.nextCounter = firstCounter + envelopes.size();
         Message m = new Message();
         m.ts = nowSeconds;
         m.senderMemberId = g.memberId;
@@ -101,19 +192,32 @@ public final class LockedBook {
         m.outgoing = true;
         m.status = "waiting";
         g.messages.add(m);
-        Pending p = new Pending();
-        p.tagHex = g.tagHex;
-        p.envelope = envelope;
-        p.text = text;
-        p.ts = nowSeconds;
-        this.pending.add(p);
-        return p;
+        java.util.List<Pending> out = new ArrayList<>();
+        for (String envelope : envelopes) {
+            Pending p = new Pending();
+            p.tagHex = g.tagHex;
+            p.envelope = envelope;
+            p.text = text;
+            p.ts = nowSeconds;
+            p.messageId = messageId;
+            this.pending.add(p);
+            out.add(p);
+        }
+        return out;
     }
 
     public void markPendingSent(Pending p) {
         this.pending.remove(p);
         Group g = this.groups.get(p.tagHex);
-        if (g != null) {
+        boolean moreParts = false;
+        for (Pending q : this.pending) {
+            if (q.tagHex.equals(p.tagHex)
+                    && q.messageId == p.messageId) {
+                moreParts = true;
+                break;
+            }
+        }
+        if (g != null && !moreParts) {
             for (int i = g.messages.size() - 1; i >= 0; i--) {
                 Message m = g.messages.get(i);
                 if (m.outgoing && "waiting".equals(m.status)
@@ -164,7 +268,9 @@ public final class LockedBook {
                     + e.epoch + ").";
             return Incoming.KEY_UPDATED;
         }
-        // Downlink.
+        // Downlink: server signature verified before anything is
+        // trusted or recorded. A member-forged relay (group key
+        // only) is dropped with a counter and a plain notice.
         if (e.epoch > g.epoch) {
             g.notice = "A locked message arrived with a newer group key "
                     + "than this phone has. This phone missed a key "
@@ -175,24 +281,36 @@ public final class LockedBook {
         if (e.epoch < g.epoch) {
             return Incoming.IGNORED; // old epoch, rejected
         }
+        byte[] pub = g.serverPublicKey != null
+                ? g.serverPublicKey : this.serverPublicKey;
+        Mlg1.Downlink d = Mlg1.openDownlink(e, g.groupKey, pub);
+        if (d == null) {
+            this.forgedRelayDropped++;
+            g.notice = "Dropped a locked message that was not "
+                    + "signed by the server. It was not shown.";
+            return Incoming.NOTICE;
+        }
         if (g.seenDownlinks.contains(e.counter)
                 || (g.maxSeenDownlink > 0
                         && e.counter < g.maxSeenDownlink - 128)) {
             return Incoming.DUPLICATE; // replay / ancient duplicate
-        }
-        Mlg1.Downlink d = Mlg1.openDownlink(e, g.groupKey);
-        if (d == null) {
-            return Incoming.IGNORED; // failed authentication
         }
         g.seenDownlinks.add(e.counter);
         if (g.seenDownlinks.size() > 256) {
             g.seenDownlinks.remove(0);
         }
         g.maxSeenDownlink = Math.max(g.maxSeenDownlink, e.counter);
+        byte[] whole = this.downlinkParts.add(
+                g.tagHex + ":" + d.messageId, d.partIndex, d.partCount,
+                d.chunk, nowSeconds);
+        if (whole == null) {
+            return Incoming.IGNORED; // waiting for more parts
+        }
+        String wholeText = new String(whole, StandardCharsets.UTF_8);
         if (d.senderMemberId == g.memberId) {
             for (int i = g.messages.size() - 1; i >= 0; i--) {
                 Message m = g.messages.get(i);
-                if (m.outgoing && m.text.equals(d.text)) {
+                if (m.outgoing && m.text.equals(wholeText)) {
                     m.status = "relayed by server";
                     return Incoming.OWN_RELAY;
                 }
@@ -201,7 +319,7 @@ public final class LockedBook {
         Message m = new Message();
         m.ts = d.timestamp > 0 ? d.timestamp : nowSeconds;
         m.senderMemberId = d.senderMemberId;
-        m.text = d.text;
+        m.text = wholeText;
         m.outgoing = d.senderMemberId == g.memberId;
         m.status = m.outgoing ? "relayed by server" : "received";
         g.messages.add(m);
@@ -222,6 +340,12 @@ public final class LockedBook {
     public String serialize() {
         StringBuilder out = new StringBuilder();
         out.append("{\"transport\":").append(this.transportChannel)
+                .append(",\"server_public_key\":\"")
+                .append(this.serverPublicKey == null ? ""
+                        : Base64.getEncoder().encodeToString(
+                                this.serverPublicKey))
+                .append("\",\"forged_dropped\":")
+                .append(this.forgedRelayDropped)
                 .append(",\"groups\":[");
         boolean firstGroup = true;
         for (Group g : this.groups.values()) {
@@ -231,13 +355,13 @@ public final class LockedBook {
             firstGroup = false;
             out.append("{\"tag\":\"").append(g.tagHex)
                     .append("\",\"name\":\"")
-                    .append(NodeServerLogic.jsonEscape(g.name))
+                    .append(JsonMini.jsonEscape(g.name))
                     .append("\",\"epoch\":").append(g.epoch)
                     .append(",\"group_key\":\"")
                     .append(Base64.getEncoder().encodeToString(g.groupKey))
                     .append("\",\"member_id\":").append(g.memberId)
                     .append(",\"member_name\":\"")
-                    .append(NodeServerLogic.jsonEscape(g.memberName))
+                    .append(JsonMini.jsonEscape(g.memberName))
                     .append("\",\"member_secret\":\"")
                     .append(Base64.getEncoder()
                             .encodeToString(g.memberSecret))
@@ -251,7 +375,7 @@ public final class LockedBook {
                 out.append(g.seenDownlinks.get(i));
             }
             out.append("\",\"notice\":\"")
-                    .append(NodeServerLogic.jsonEscape(g.notice))
+                    .append(JsonMini.jsonEscape(g.notice))
                     .append("\",\"member_names\":\"");
             boolean firstName = true;
             for (Map.Entry<Integer, String> e : g.memberNames.entrySet()) {
@@ -274,9 +398,9 @@ public final class LockedBook {
                         .append(",\"sender\":").append(m.senderMemberId)
                         .append(",\"out\":").append(m.outgoing ? 1 : 0)
                         .append(",\"status\":\"")
-                        .append(NodeServerLogic.jsonEscape(m.status))
+                        .append(JsonMini.jsonEscape(m.status))
                         .append("\",\"text\":\"")
-                        .append(NodeServerLogic.jsonEscape(m.text))
+                        .append(JsonMini.jsonEscape(m.text))
                         .append("\"}");
             }
             out.append("]}");
@@ -291,9 +415,9 @@ public final class LockedBook {
             out.append("{\"tag\":\"").append(p.tagHex)
                     .append("\",\"ts\":").append(p.ts)
                     .append(",\"envelope\":\"")
-                    .append(NodeServerLogic.jsonEscape(p.envelope))
+                    .append(JsonMini.jsonEscape(p.envelope))
                     .append("\",\"text\":\"")
-                    .append(NodeServerLogic.jsonEscape(p.text))
+                    .append(JsonMini.jsonEscape(p.text))
                     .append("\"}");
         }
         out.append("]}");
@@ -309,7 +433,19 @@ public final class LockedBook {
         }
         try {
             book.transportChannel =
-                    (int) NodeServerLogic.jsonLong(json, "transport", -1);
+                    (int) JsonMini.jsonLong(json, "transport", -1);
+            String serverKey = JsonMini.jsonString(
+                    json, "server_public_key");
+            if (!serverKey.isEmpty()) {
+                try {
+                    byte[] decoded = Base64.getDecoder().decode(serverKey);
+                    if (decoded.length == 32) {
+                        book.serverPublicKey = decoded;
+                    }
+                } catch (IllegalArgumentException ignored) { }
+            }
+            book.forgedRelayDropped = JsonMini.jsonLong(
+                    json, "forged_dropped", 0);
             for (String obj : splitObjects(json, "\"tag\"")) {
                 // Pending entries also carry "tag"; they are parsed
                 // below from the pending section only.
@@ -317,21 +453,32 @@ public final class LockedBook {
                     continue;
                 }
                 Group g = new Group();
-                g.tagHex = NodeServerLogic.jsonString(obj, "tag");
-                g.name = NodeServerLogic.jsonString(obj, "name");
-                g.epoch = (int) NodeServerLogic.jsonLong(obj, "epoch", 0);
+                g.tagHex = JsonMini.jsonString(obj, "tag");
+                g.name = JsonMini.jsonString(obj, "name");
+                g.epoch = (int) JsonMini.jsonLong(obj, "epoch", 0);
                 g.groupKey = Base64.getDecoder().decode(
-                        NodeServerLogic.jsonString(obj, "group_key"));
-                g.memberId = (int) NodeServerLogic.jsonLong(
+                        JsonMini.jsonString(obj, "group_key"));
+                g.memberId = (int) JsonMini.jsonLong(
                         obj, "member_id", 0);
-                g.memberName = NodeServerLogic.jsonString(obj, "member_name");
+                g.memberName = JsonMini.jsonString(obj, "member_name");
                 g.memberSecret = Base64.getDecoder().decode(
-                        NodeServerLogic.jsonString(obj, "member_secret"));
+                        JsonMini.jsonString(obj, "member_secret"));
+                String groupServerKey = JsonMini.jsonString(
+                        obj, "server_public_key");
+                if (!groupServerKey.isEmpty()) {
+                    try {
+                        byte[] decoded = Base64.getDecoder()
+                                .decode(groupServerKey);
+                        if (decoded.length == 32) {
+                            g.serverPublicKey = decoded;
+                        }
+                    } catch (IllegalArgumentException ignored) { }
+                }
                 g.nextCounter = Math.max(1,
-                        NodeServerLogic.jsonLong(obj, "next_counter", 1));
+                        JsonMini.jsonLong(obj, "next_counter", 1));
                 g.maxSeenDownlink =
-                        NodeServerLogic.jsonLong(obj, "max_seen", 0);
-                String seen = NodeServerLogic.jsonString(obj, "seen");
+                        JsonMini.jsonLong(obj, "max_seen", 0);
+                String seen = JsonMini.jsonString(obj, "seen");
                 if (!seen.isEmpty()) {
                     for (String part : seen.split(",")) {
                         try {
@@ -339,8 +486,8 @@ public final class LockedBook {
                         } catch (NumberFormatException ignored) { }
                     }
                 }
-                g.notice = NodeServerLogic.jsonString(obj, "notice");
-                String names = NodeServerLogic.jsonString(obj, "member_names");
+                g.notice = JsonMini.jsonString(obj, "notice");
+                String names = JsonMini.jsonString(obj, "member_names");
                 if (!names.isEmpty()) {
                     for (String line : names.split("\n")) {
                         int tab = line.indexOf('\t');
@@ -355,16 +502,23 @@ public final class LockedBook {
                 }
                 for (String msgObj : splitObjects(obj, "\"sender\"")) {
                     Message m = new Message();
-                    m.ts = NodeServerLogic.jsonLong(msgObj, "ts", 0);
-                    m.senderMemberId = (int) NodeServerLogic.jsonLong(
+                    m.ts = JsonMini.jsonLong(msgObj, "ts", 0);
+                    m.senderMemberId = (int) JsonMini.jsonLong(
                             msgObj, "sender", 0);
-                    m.outgoing = NodeServerLogic.jsonLong(msgObj, "out", 0) == 1;
-                    m.status = NodeServerLogic.jsonString(msgObj, "status");
-                    m.text = NodeServerLogic.jsonString(msgObj, "text");
+                    m.outgoing = JsonMini.jsonLong(msgObj, "out", 0) == 1;
+                    m.status = JsonMini.jsonString(msgObj, "status");
+                    m.text = JsonMini.jsonString(msgObj, "text");
                     g.messages.add(m);
                 }
                 if (g.tagHex.length() == 8 && g.groupKey.length == 32
                         && g.memberSecret.length == 32) {
+                    if (g.serverPublicKey == null
+                            && book.serverPublicKey == null) {
+                        g.notice = "This group was set up before "
+                                + "signed relays. Ask the admin for a "
+                                + "fresh bundle so this phone can "
+                                + "verify server messages.";
+                    }
                     book.groups.put(g.tagHex, g);
                 }
             }
@@ -373,10 +527,12 @@ public final class LockedBook {
                 for (String obj : splitObjects(
                         json.substring(pendingAt), "\"envelope\"")) {
                     Pending p = new Pending();
-                    p.tagHex = NodeServerLogic.jsonString(obj, "tag");
-                    p.ts = NodeServerLogic.jsonLong(obj, "ts", 0);
-                    p.envelope = NodeServerLogic.jsonString(obj, "envelope");
-                    p.text = NodeServerLogic.jsonString(obj, "text");
+                    p.tagHex = JsonMini.jsonString(obj, "tag");
+                    p.ts = JsonMini.jsonLong(obj, "ts", 0);
+                    p.messageId = JsonMini.jsonLong(
+                            obj, "message_id", 0);
+                    p.envelope = JsonMini.jsonString(obj, "envelope");
+                    p.text = JsonMini.jsonString(obj, "text");
                     if (!p.envelope.isEmpty()
                             && book.groups.containsKey(p.tagHex)) {
                         book.pending.add(p);

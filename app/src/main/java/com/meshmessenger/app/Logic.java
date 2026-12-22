@@ -951,8 +951,11 @@ public final class Logic {
         if (str == null) {
             return "";
         }
-        return isEmergencyText(str)
+        String text = isEmergencyText(str)
                 ? str.substring(EMERGENCY_PREFIX.length()) : str;
+        // Server-signed warnings carry a [sig:...] suffix on the
+        // wire; it is proof, not words, so it never displays.
+        return Mlg1.stripEmergencySignature(text);
     }
 
     // Filing for one plain packet: only a broadcast on a public
@@ -980,10 +983,11 @@ public final class Logic {
                 : name + ": " + text);
     }
 
-    // Verified only on real evidence the caller actually has
-    // (the server history "verified" flag). Mesh-received plain
-    // messages carry no such evidence in this app, so they are
-    // always labelled unverified, plainly.
+    // Verified only on real evidence: the server history
+    // "verified" flag, or a valid server signature on the mesh
+    // warning itself (checked by the caller with the server
+    // public key from the bundle/login). Anything else is
+    // labelled unverified, plainly.
     public static String emergencyVerifiedLabel(boolean verifiedEvidence) {
         return verifiedEvidence ? "Verified" : "Unverified";
     }

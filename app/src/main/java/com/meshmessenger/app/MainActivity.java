@@ -67,23 +67,15 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     private TextView stepLogView;
     private Button stopButton;
     private Switcher switcher;
-    private NodeServer nodeServer;
     private String selectedLockedTag = "";
     private EditText lockedComposer;
     private String lockedComposerDraft = "";
     private int lockedSeenCount = -1;
-    private String serverSelectedTag = "";
-    private String serverSelectedName = "";
-    private EditText serverComposer;
-    private String serverComposerDraft = "";
     // Location attach: only ever from an explicit tap on an
     // attach button, into the composer that tap belonged to.
     private EditText pendingLocationComposer;
     private int pendingLocationLimit = 0;
     private boolean locationFetchRunning = false;
-    private LinearLayout privateRequestsLayout;
-    private TextView privateStatusView;
-    private TextView recoveryStatusView;
     private static final int BG = Color.rgb(9, 13, 18);
     private static final int SURFACE = Color.rgb(17, 25, 34);
     private static final int SURFACE2 = Color.rgb(26, 37, 49);
@@ -128,7 +120,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         this.engine = Engine.get(this);
         this.direct = Direct.get(this);
         this.switcher = Switcher.get(this);
-        this.nodeServer = new NodeServer(this);
         this.engine.addListener(this);
         this.direct.addListener(this);
         if (bundle != null) {
@@ -175,8 +166,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             showMap();
         } else if ("settings".equals(this.restoredScreen)) {
             showSettings();
-        } else if ("nodeserver".equals(this.restoredScreen)) {
-            showNodeServer();
+        } else if ("locked".equals(this.restoredScreen)) {
+            showLockedGroups();
         } else {
             showChat();
         }
@@ -196,10 +187,6 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     protected void onResume() {
         super.onResume();
         this.engine.appForeground = true;
-        // Presence: if logged in to the node server, say "I'm
-        // here" (no location) so locked chat is not relayed over
-        // the mesh for nothing. Quiet if offline/logged out.
-        this.nodeServer.onForeground();
         this.switcher.start();
         this.switcher.tickNow();
         ensureService();
@@ -304,13 +291,13 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             Toast.makeText(this, strConsumeTtsNotice, 1).show();
         }
         flushLockedPending();
-        if ("nodeserver".equals(this.screen)
+        if ("locked".equals(this.screen)
                 && lockedMessageCount() != this.lockedSeenCount) {
             if (this.lockedComposer != null) {
                 this.lockedComposerDraft =
                         this.lockedComposer.getText().toString();
             }
-            showNodeServer();
+            showLockedGroups();
         } else if ("chat".equals(this.screen)) {
             refreshChat(true);
         } else if ("settings".equals(this.screen)) {
@@ -1870,7 +1857,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 row.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         MainActivity.this.selectedLockedTag = locked.tagHex;
-                        MainActivity.this.showNodeServer();
+                        MainActivity.this.showLockedGroups();
                     }
                 });
                 this.conversationListLayout.addView(row);
@@ -1899,12 +1886,11 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         if (Logic.isEmergencyConversation(selectedConversation())) {
             TextView emergencyNote = label("Plain emergency messages "
                     + "from the public channel show here, prefix "
-                    + "removed. Anyone can type EMERGENCY:, so mesh "
-                    + "messages here are Unverified. A warning shows "
-                    + "Verified only in server emergency history "
-                    + "(Settings → Locked groups, after login) when "
-                    + "the server says so. Sending here goes plain "
-                    + "on the public channel and is unverified.",
+                    + "removed. Anyone can type EMERGENCY:, so a "
+                    + "warning shows Verified only when it carries "
+                    + "the server's signature; the rest are "
+                    + "Unverified. Sending here goes plain on the "
+                    + "public channel and is unverified.",
                     13, AMBER, false);
             emergencyNote.setPadding(dp(16), dp(2), dp(16), dp(6));
             emergencyNote.setLineSpacing(0.0f, 1.3f);
@@ -2393,10 +2379,18 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
             boolean emergencyMsg = Logic.isEmergencyConversation(
                     MainActivity.this.selectedConversation());
+            boolean emergencyVerified = msg.verified || (emergencyMsg
+                    && Logic.isEmergencyText(msg.text)
+                    && Mlg1.verifyEmergency(
+                            msg.text.substring(
+                                    Logic.EMERGENCY_PREFIX.length()),
+                            LockedStore.get(MainActivity.this)
+                                    .book().serverPublicKey));
             TextView meta = MainActivity.this.label(str + "  ·  " + str4
                     + (emergencyMsg ? "  ·  " + Logic
-                            .emergencyVerifiedLabel(msg.verified) : ""),
-                    11, emergencyMsg && !msg.verified
+                            .emergencyVerifiedLabel(emergencyVerified)
+                            : ""),
+                    11, emergencyMsg && !emergencyVerified
                             ? MainActivity.AMBER : MainActivity.MUTED,
                     emergencyMsg);
             meta.setPadding(MainActivity.this.dp(4), 0, MainActivity.this.dp(4), MainActivity.this.dp(3));
@@ -2880,17 +2874,14 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
     }
 
-    private void setPrivateStatus(String message) {
-        if (this.privateStatusView != null) {
-            this.privateStatusView.setText(message);
-        }
-    }
-
-    private void showNodeServer() {
-        this.screen = "nodeserver";
+    // Locked groups: bundle import + mesh only.  No login, no
+    // server, no history fetch -- this app and the integration
+    // connect over the Meshtastic mesh only, never the internet.
+    private void showLockedGroups() {
+        this.screen = "locked";
         LinearLayout root = rootLayout();
         root.addView(screenHeader("Locked groups",
-                "Node-network server — secure login"));
+                "Meshtastic mesh only — no login, no internet"));
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(1);
@@ -2898,864 +2889,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         scroll.addView(layout);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1.0f));
 
-        LinearLayout card = card();
-        card.addView(sectionTitle("Log in"));
-        TextView note = label("This is separate from the connection at "
-                + "home. Log in to the node-network server with the "
-                + "username and password you were given. Any characters "
-                + "work. The server address must be https:// — your "
-                + "password is never sent over plain http.", 14, MUTED, false);
-        note.setPadding(0, 0, 0, dp(12));
-        card.addView(note);
-        card.addView(label("Server address", 13, MUTED, true));
-        final EditText serverField = field("https://server.example",
-                this.nodeServer.savedServer(), false);
-        serverField.setInputType(524305);
-        serverField.setContentDescription("Node-network server address");
-        card.addView(serverField);
-        card.addView(label("Username", 13, MUTED, true));
-        final EditText userField = field("Your username",
-                this.nodeServer.savedUsername(), false);
-        userField.setInputType(8193);
-        userField.setContentDescription("Node-network server username");
-        card.addView(userField);
-        card.addView(label("Password", 13, MUTED, true));
-        final EditText passwordField = field("Your password", "", true);
-        passwordField.setContentDescription("Node-network server password");
-        card.addView(passwordField);
-        final TextView status = label(this.nodeServer.loggedIn()
-                ? "Logged in as " + this.nodeServer.savedUsername()
-                        + ". Tap Connect to ask the server for your "
-                        + "locked groups."
-                : "Not logged in. No connection to the node-network "
-                        + "server, no locked groups, and no history "
-                        + "until you log in.", 14, TEXT, false);
-        status.setPadding(0, dp(4), 0, dp(12));
-        card.addView(status);
-        final LinearLayout groupsLayout = new LinearLayout(this);
-        groupsLayout.setOrientation(1);
-        final TextView historyView = label("", 14, TEXT, false);
-        historyView.setPadding(0, dp(10), 0, 0);
-        // Send-through-server composer for the tapped own group.
-        // Hidden until a group is picked after login; nothing
-        // here connects or sends by itself.
-        final LinearLayout serverSendLayout = new LinearLayout(this);
-        serverSendLayout.setOrientation(1);
-        final TextView serverSendTitle = label("", 13, MUTED, true);
-        serverSendTitle.setPadding(0, dp(14), 0, dp(4));
-        serverSendLayout.addView(serverSendTitle);
-        final TextView serverByteCount = label("", 13, MUTED, false);
-        serverByteCount.setPadding(0, 0, 0, dp(4));
-        serverSendLayout.addView(serverByteCount);
-        final EditText serverComposerField = field(
-                "Locked message through the server",
-                this.serverComposerDraft, false);
-        this.serverComposer = serverComposerField;
-        serverComposerField.setSingleLine(false);
-        serverComposerField.setContentDescription(
-                "Locked message through the server");
-        serverComposerField.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(
-                    CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(
-                    CharSequence s, int a, int b, int c) {
-                MainActivity.this.serverComposerDraft = s.toString();
-                int bytes = Logic.utf8Bytes(s.toString().trim());
-                serverByteCount.setText(bytes + " / "
-                        + NodeServerLogic.MAX_SERVER_TEXT_BYTES + " bytes");
-                serverByteCount.setTextColor(bytes
-                        > NodeServerLogic.MAX_SERVER_TEXT_BYTES
-                        ? DANGER : MUTED);
-            }
-            @Override public void afterTextChanged(Editable s) { }
-        });
-        serverByteCount.setText(Logic.utf8Bytes(
-                this.serverComposerDraft.trim()) + " / "
-                + NodeServerLogic.MAX_SERVER_TEXT_BYTES + " bytes");
-        serverSendLayout.addView(serverComposerField);
-        serverSendLayout.addView(locationAttachButton(serverComposerField,
-                NodeServerLogic.MAX_SERVER_TEXT_BYTES,
-                "Attach my location to this locked message"));
-        final Button serverSendButton =
-                primaryButton("Send through server");
-        LinearLayout.LayoutParams ssParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        ssParams.topMargin = dp(8);
-        serverSendButton.setLayoutParams(ssParams);
-        serverSendLayout.addView(serverSendButton);
-        serverSendLayout.setVisibility(
-                this.nodeServer.loggedIn()
-                        && !this.serverSelectedTag.isEmpty() ? 0 : 8);
-        if (!this.serverSelectedTag.isEmpty()) {
-            serverSendTitle.setText("Send through the server to "
-                    + (this.serverSelectedName.isEmpty()
-                            ? "that locked group"
-                            : this.serverSelectedName));
-        }
-
-        final NodeServer.Callback[] callbackRef =
-                new NodeServer.Callback[1];
-        final NodeServer.Callback callback = new NodeServer.Callback() {
-            @Override public void onStatus(final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if ("nodeserver".equals(MainActivity.this.screen)) {
-                            status.setText(message);
-                        }
-                    }
-                });
-            }
-            @Override public void onGroups(
-                    final java.util.List<NodeServerLogic.Group> groups,
-                    final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!"nodeserver".equals(MainActivity.this.screen)) {
-                            return;
-                        }
-                        status.setText(message);
-                        if (groups != null) {
-                            LockedStore store = LockedStore.get(
-                                    MainActivity.this);
-                            synchronized (store) {
-                                boolean changed = false;
-                                for (NodeServerLogic.Group sg : groups) {
-                                    LockedBook.Group lg =
-                                            store.book().groups.get(sg.tag);
-                                    if (lg != null && !sg.memberNames.isEmpty()) {
-                                        lg.memberNames.putAll(sg.memberNames);
-                                        changed = true;
-                                    }
-                                }
-                                if (changed) {
-                                    store.save();
-                                }
-                            }
-                        }
-                        groupsLayout.removeAllViews();
-                        historyView.setText("");
-                        if (groups == null) {
-                            MainActivity.this.serverSelectedTag = "";
-                            MainActivity.this.serverSelectedName = "";
-                            serverSendLayout.setVisibility(8);
-                        }
-                        if (groups != null) {
-                            for (final NodeServerLogic.Group group : groups) {
-                                // Role shows only if the server
-                                // response actually carried one.
-                                Button b = plainButton((group.name.isEmpty()
-                                        ? "Locked group" : group.name)
-                                        + ("private".equals(group.kind)
-                                                ? " (private chat)" : "")
-                                        + (!group.bodyName.isEmpty()
-                                                && !group.bodyName.equals(
-                                                        group.name)
-                                                ? " · " + group.bodyName : "")
-                                        + (group.role.isEmpty() ? ""
-                                                : " — you: " + group.role));
-                                LinearLayout.LayoutParams bp =
-                                        new LinearLayout.LayoutParams(-1, -2);
-                                bp.topMargin = dp(8);
-                                b.setLayoutParams(bp);
-                                b.setOnClickListener(new View.OnClickListener() {
-                                    @Override public void onClick(View view) {
-                                        MainActivity.this.serverSelectedTag =
-                                                group.tag;
-                                        MainActivity.this.serverSelectedName =
-                                                group.name;
-                                        serverSendTitle.setText(
-                                                "Send through the server to "
-                                                + (group.name.isEmpty()
-                                                        ? "that locked group"
-                                                        : group.name));
-                                        serverSendLayout.setVisibility(0);
-                                        status.setText("Asking the server for "
-                                                + "that group's history…");
-                                        MainActivity.this.nodeServer
-                                                .loadHistory(group.tag, thisCallback());
-                                    }
-                                    private NodeServer.Callback thisCallback() {
-                                        return callbackRef[0];
-                                    }
-                                });
-                                groupsLayout.addView(b);
-                                if ("private".equals(group.kind)) {
-                                    Button claim = plainButton(
-                                            "Save this private chat's keys "
-                                            + "on this phone");
-                                    LinearLayout.LayoutParams clp =
-                                            new LinearLayout.LayoutParams(
-                                                    -1, -2);
-                                    clp.topMargin = dp(6);
-                                    claim.setLayoutParams(clp);
-                                    claim.setOnClickListener(
-                                            new View.OnClickListener() {
-                                        @Override public void onClick(
-                                                View view) {
-                                            MainActivity.this.nodeServer
-                                                    .privateClaim(group.tag,
-                                                            callbackRef[0]);
-                                        }
-                                    });
-                                    groupsLayout.addView(claim);
-                                    Button end = plainButton(
-                                            "End this private chat");
-                                    end.setTextColor(DANGER);
-                                    LinearLayout.LayoutParams enp =
-                                            new LinearLayout.LayoutParams(
-                                                    -1, -2);
-                                    enp.topMargin = dp(6);
-                                    end.setLayoutParams(enp);
-                                    end.setOnClickListener(
-                                            new View.OnClickListener() {
-                                        @Override public void onClick(
-                                                View view) {
-                                            MainActivity.this.nodeServer
-                                                    .endPrivate(group.tag,
-                                                            callbackRef[0]);
-                                        }
-                                    });
-                                    groupsLayout.addView(end);
-                                }
-                            }
-                            // Public and emergency server history
-                            // are open to any logged-in member.
-                            for (final String[] historyKey : new String[][]{
-                                    {"public", "Public history (server)"},
-                                    {"emergency",
-                                            "Emergency history (server)"}}) {
-                                Button b = plainButton(historyKey[1]);
-                                LinearLayout.LayoutParams bp =
-                                        new LinearLayout.LayoutParams(-1, -2);
-                                bp.topMargin = dp(8);
-                                b.setLayoutParams(bp);
-                                b.setOnClickListener(new View.OnClickListener() {
-                                    @Override public void onClick(View view) {
-                                        MainActivity.this.serverSelectedTag = "";
-                                        MainActivity.this.serverSelectedName = "";
-                                        serverSendLayout.setVisibility(8);
-                                        status.setText("Asking the server for "
-                                                + historyKey[0] + " history…");
-                                        MainActivity.this.nodeServer
-                                                .loadHistory(historyKey[0],
-                                                        callbackRef[0]);
-                                    }
-                                });
-                                groupsLayout.addView(b);
-                            }
-                        }
-                    }
-                });
-            }
-            @Override public void onHistory(final String key,
-                    final java.util.List<NodeServerLogic.Record> records,
-                    final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!"nodeserver".equals(MainActivity.this.screen)) {
-                            return;
-                        }
-                        if (records == null) {
-                            status.setText(message);
-                            historyView.setText("");
-                            return;
-                        }
-                        boolean emergency = "emergency".equals(key);
-                        boolean publicHistory = "public".equals(key);
-                        status.setText(emergency
-                                ? "Emergency history from the server. "
-                                        + "Verified only where the server "
-                                        + "record itself says verified; "
-                                        + "the rest are unverified."
-                                : publicHistory
-                                ? "Public history from the server."
-                                : "Locked-group history from the server. "
-                                        + "Send below to message that "
-                                        + "group through the server.");
-                        if (records.isEmpty()) {
-                            historyView.setText(emergency
-                                    ? "No emergency messages on the server yet."
-                                    : publicHistory
-                                    ? "No public messages on the server yet."
-                                    : "No messages in this group yet.");
-                            return;
-                        }
-                        StringBuilder text = new StringBuilder();
-                        java.text.SimpleDateFormat fmt =
-                                new java.text.SimpleDateFormat(
-                                        "MMM d, h:mm a", Locale.ROOT);
-                        for (NodeServerLogic.Record r : records) {
-                            if (text.length() > 0) {
-                                text.append("\n\n");
-                            }
-                            text.append(fmt.format(new Date(r.ts * 1000L)));
-                            if (emergency) {
-                                text.append("  ·  ").append(Logic
-                                        .emergencyVerifiedLabel(
-                                                r.hasVerified && r.verified));
-                            }
-                            if (r.senderMemberId > 0) {
-                                text.append("  ·  member ")
-                                        .append(r.senderMemberId);
-                            } else if (r.fromNode != 0) {
-                                text.append("  ·  node ")
-                                        .append(Proto.nodeIdHex(
-                                                (int) r.fromNode));
-                            } else if ("out".equals(r.direction)) {
-                                text.append("  ·  server");
-                            }
-                            if (!r.role.isEmpty()) {
-                                text.append("  ·  ").append(r.role);
-                            }
-                            text.append("\n").append(emergency
-                                    ? Logic.emergencyDisplayText(r.text)
-                                    : r.text);
-                            double[] loc = Logic.parseLocation(r.text);
-                            if (loc != null) {
-                                text.append("\n📍 ").append(
-                                        Logic.locationLabel(loc[0], loc[1]));
-                            }
-                        }
-                        historyView.setText(text.toString());
-                    }
-                });
-            }
-            @Override public void onSent(final String groupTag,
-                    final boolean sent, final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!"nodeserver".equals(MainActivity.this.screen)) {
-                            return;
-                        }
-                        status.setText(message);
-                        if (sent) {
-                            serverComposerField.setText("");
-                            MainActivity.this.serverComposerDraft = "";
-                        }
-                    }
-                });
-            }
-            @Override public void onPrivateRequests(
-                    final java.util.List<NodeServerLogic.PrivateRequest>
-                            requests,
-                    final String ownUserId, final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!"nodeserver".equals(
-                                MainActivity.this.screen)
-                                || MainActivity.this
-                                        .privateRequestsLayout == null) {
-                            return;
-                        }
-                        LinearLayout layout = MainActivity.this
-                                .privateRequestsLayout;
-                        layout.removeAllViews();
-                        if (requests == null) {
-                            MainActivity.this.setPrivateStatus(message);
-                            return;
-                        }
-                        if (requests.isEmpty()) {
-                            MainActivity.this.setPrivateStatus(
-                                    "No private chat requests.");
-                            return;
-                        }
-                        boolean directionUnknown = false;
-                        for (NodeServerLogic.PrivateRequest r : requests) {
-                            if (ownUserId.isEmpty()
-                                    && r.direction.isEmpty()) {
-                                directionUnknown = true;
-                                break;
-                            }
-                        }
-                        MainActivity.this.setPrivateStatus(
-                                directionUnknown
-                                        ? "Requests below. The server "
-                                                + "did not say which are "
-                                                + "incoming, so Accept "
-                                                + "only works on requests "
-                                                + "sent to you."
-                                        : "Your private chat requests:");
-                        java.text.SimpleDateFormat fmt =
-                                new java.text.SimpleDateFormat(
-                                        "MMM d, h:mm a", Locale.ROOT);
-                        for (final NodeServerLogic.PrivateRequest r
-                                : requests) {
-                            boolean incoming = r.isIncoming(ownUserId);
-                            boolean outgoing = r.isOutgoing(ownUserId);
-                            String other = r.otherName();
-                            String line = (incoming
-                                    ? "Incoming request"
-                                            + (other.isEmpty() ? ""
-                                                    : " from " + other)
-                                    : outgoing
-                                    ? "Request you sent"
-                                            + (other.isEmpty() ? ""
-                                                    : " to " + other)
-                                    : "Request")
-                                    + " · " + r.status
-                                    + (r.createdAt > 0
-                                            ? " · " + fmt.format(new Date(
-                                                    r.createdAt * 1000L))
-                                            : "")
-                                    + ("pending".equals(r.status)
-                                            ? " · expires after 7 days"
-                                            : "");
-                            TextView row = label(line, 14, TEXT, false);
-                            row.setPadding(0, dp(10), 0, dp(4));
-                            layout.addView(row);
-                            if (r.canRespond(ownUserId)) {
-                                Button accept = primaryButton("Accept");
-                                accept.setLayoutParams(
-                                        new LinearLayout.LayoutParams(
-                                                -1, -2));
-                                accept.setOnClickListener(
-                                        new View.OnClickListener() {
-                                    @Override public void onClick(View v) {
-                                        MainActivity.this.nodeServer
-                                                .privateRespond(r.id, true,
-                                                        callbackRef[0]);
-                                    }
-                                });
-                                layout.addView(accept);
-                                Button decline = plainButton("Decline");
-                                LinearLayout.LayoutParams dp2 =
-                                        new LinearLayout.LayoutParams(
-                                                -1, -2);
-                                dp2.topMargin = dp(6);
-                                decline.setLayoutParams(dp2);
-                                decline.setOnClickListener(
-                                        new View.OnClickListener() {
-                                    @Override public void onClick(View v) {
-                                        MainActivity.this.nodeServer
-                                                .privateRespond(r.id, false,
-                                                        callbackRef[0]);
-                                    }
-                                });
-                                layout.addView(decline);
-                            }
-                            if ("accepted".equals(r.status)
-                                    && !r.groupTag.isEmpty()) {
-                                Button claim = plainButton(
-                                        "Save this private chat's keys "
-                                        + "on this phone");
-                                claim.setLayoutParams(
-                                        new LinearLayout.LayoutParams(
-                                                -1, -2));
-                                claim.setOnClickListener(
-                                        new View.OnClickListener() {
-                                    @Override public void onClick(View v) {
-                                        MainActivity.this.nodeServer
-                                                .privateClaim(r.groupTag,
-                                                        callbackRef[0]);
-                                    }
-                                });
-                                layout.addView(claim);
-                                Button end = plainButton(
-                                        "End this private chat");
-                                end.setTextColor(DANGER);
-                                LinearLayout.LayoutParams enp =
-                                        new LinearLayout.LayoutParams(
-                                                -1, -2);
-                                enp.topMargin = dp(6);
-                                end.setLayoutParams(enp);
-                                end.setOnClickListener(
-                                        new View.OnClickListener() {
-                                    @Override public void onClick(View v) {
-                                        MainActivity.this.nodeServer
-                                                .endPrivate(r.groupTag,
-                                                        callbackRef[0]);
-                                    }
-                                });
-                                layout.addView(end);
-                            }
-                        }
-                    }
-                });
-            }
-            @Override public void onActionResult(final String action,
-                    final boolean ok, final String message,
-                    final String bundleJson, final String groupTag) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (!"nodeserver".equals(
-                                MainActivity.this.screen)) {
-                            return;
-                        }
-                        MainActivity.this.setPrivateStatus(message);
-                        status.setText(message);
-                        if (ok && bundleJson != null
-                                && !bundleJson.isEmpty()) {
-                            String[] error = {""};
-                            Mlg1.Bundle bundle = Mlg1.parseBundle(
-                                    bundleJson, error);
-                            if (bundle == null) {
-                                MainActivity.this.setPrivateStatus(
-                                        "The server sent keys this app "
-                                        + "could not read, so nothing "
-                                        + "was saved. " + error[0]);
-                                return;
-                            }
-                            LockedStore store = LockedStore.get(
-                                    MainActivity.this);
-                            synchronized (store) {
-                                store.book().importBundle(bundle);
-                                store.save();
-                            }
-                            MainActivity.this.selectedLockedTag =
-                                    bundle.groupTagHex;
-                            Toast.makeText(MainActivity.this,
-                                    "Private chat saved on this phone: "
-                                    + bundle.groupName
-                                    + ". It is in Locked groups on "
-                                    + "this phone below, and in your "
-                                    + "server groups after Connect.",
-                                    Toast.LENGTH_LONG).show();
-                            MainActivity.this.showNodeServer();
-                        }
-                    }
-                });
-            }
-            @Override public void onRecovery(final String message) {
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        if (MainActivity.this.recoveryStatusView != null) {
-                            MainActivity.this.recoveryStatusView
-                                    .setText(message);
-                        }
-                    }
-                });
-            }
-        };
-
-        callbackRef[0] = callback;
-        serverSendButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                if (MainActivity.this.serverSelectedTag.isEmpty()) {
-                    status.setText("Tap one of your locked groups first, "
-                            + "then send through the server.");
-                    return;
-                }
-                status.setText("Sending through the server…");
-                MainActivity.this.nodeServer.sendGroupMessage(
-                        MainActivity.this.serverSelectedTag,
-                        serverComposerField.getText().toString(), callback);
-            }
-        });
-        Button loginButton = primaryButton("Log in");
-        loginButton.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        loginButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                String password = passwordField.getText().toString();
-                passwordField.setText("");
-                MainActivity.this.nodeServer.login(
-                        serverField.getText().toString(),
-                        userField.getText().toString(), password, callback);
-            }
-        });
-        card.addView(loginButton);
-        if (this.nodeServer.loggedIn()) {
-            Button connectButton = plainButton("Connect");
-            LinearLayout.LayoutParams cp =
-                    new LinearLayout.LayoutParams(-1, -2);
-            cp.topMargin = dp(10);
-            connectButton.setLayoutParams(cp);
-            connectButton.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) {
-                    MainActivity.this.nodeServer.connectSaved(callback);
-                }
-            });
-            card.addView(connectButton);
-            Button logoutButton = plainButton("Log out");
-            logoutButton.setTextColor(DANGER);
-            LinearLayout.LayoutParams lp =
-                    new LinearLayout.LayoutParams(-1, -2);
-            lp.topMargin = dp(10);
-            logoutButton.setLayoutParams(lp);
-            logoutButton.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View view) {
-                    MainActivity.this.nodeServer.logout(callback);
-                    MainActivity.this.serverSelectedTag = "";
-                    MainActivity.this.serverSelectedName = "";
-                    serverSendLayout.setVisibility(8);
-                    groupsLayout.removeAllViews();
-                    historyView.setText("");
-                    passwordField.setText("");
-                }
-            });
-            card.addView(logoutButton);
-        }
-        card.addView(groupsLayout);
-        card.addView(historyView);
-        card.addView(serverSendLayout);
-        layout.addView(card);
-
-        // Account recovery: public server endpoints, https only,
-        // generic answers. Uses the server address typed above.
-        LinearLayout recoveryCard = card();
-        recoveryCard.addView(sectionTitle("Forgot password / username"));
-        TextView recoveryNote = label("Uses the server address above "
-                + "(https only). The server answers the same whether "
-                + "or not the account is registered, and emails the "
-                + "address on file. A reset token lasts one hour and "
-                + "works once.", 14, MUTED, false);
-        recoveryNote.setPadding(0, 0, 0, dp(12));
-        recoveryCard.addView(recoveryNote);
-        final EditText recoverField = field("Email or username", "", false);
-        recoverField.setInputType(8193);
-        recoverField.setContentDescription("Email or username for recovery");
-        recoveryCard.addView(recoverField);
-        Button recoverPassword = plainButton(
-                "Email me a password reset token");
-        recoverPassword.setLayoutParams(
-                new LinearLayout.LayoutParams(-1, -2));
-        recoverPassword.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.nodeServer.recover(
-                        serverField.getText().toString(), "password",
-                        recoverField.getText().toString(), callback);
-            }
-        });
-        recoveryCard.addView(recoverPassword);
-        Button recoverUsername = plainButton("Email me my username");
-        LinearLayout.LayoutParams ruParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        ruParams.topMargin = dp(8);
-        recoverUsername.setLayoutParams(ruParams);
-        recoverUsername.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.nodeServer.recover(
-                        serverField.getText().toString(), "username",
-                        recoverField.getText().toString(), callback);
-            }
-        });
-        recoveryCard.addView(recoverUsername);
-        final EditText resetTokenField = field(
-                "Reset token from email", "", false);
-        resetTokenField.setContentDescription("Reset token from email");
-        LinearLayout.LayoutParams rtParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        rtParams.topMargin = dp(12);
-        resetTokenField.setLayoutParams(rtParams);
-        recoveryCard.addView(resetTokenField);
-        final EditText newPasswordField = field(
-                "New password (10+ characters, any characters)", "",
-                true);
-        newPasswordField.setContentDescription("New password");
-        recoveryCard.addView(newPasswordField);
-        Button resetButton = primaryButton("Set new password");
-        resetButton.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        resetButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                String newPassword =
-                        newPasswordField.getText().toString();
-                newPasswordField.setText("");
-                MainActivity.this.nodeServer.resetPassword(
-                        serverField.getText().toString(),
-                        resetTokenField.getText().toString(),
-                        newPassword, callback);
-            }
-        });
-        recoveryCard.addView(resetButton);
-        TextView recoveryStatus = label("", 14, TEXT, false);
-        recoveryStatus.setPadding(0, dp(10), 0, 0);
-        this.recoveryStatusView = recoveryStatus;
-        recoveryCard.addView(recoveryStatus);
-        layout.addView(recoveryCard);
-
-        // Private chat (locked group of two) + lookup details.
-        // Exact username/email only, no directory. Login required;
-        // the server checks everything and answers generically.
-        LinearLayout privateCard = card();
-        privateCard.addView(sectionTitle("Private chat"));
-        TextView privateNote = label(this.nodeServer.loggedIn()
-                ? "Ask for a private locked chat by their exact "
-                        + "username or email. There is no list of "
-                        + "people. They must accept; either of you "
-                        + "can block or end it. Location attach works "
-                        + "in private chat like other locked chats."
-                : "Log in above first. Private chat needs the "
-                        + "node-network server login; without login "
-                        + "there is no connection and no requests.",
-                14, MUTED, false);
-        privateNote.setPadding(0, 0, 0, dp(12));
-        privateCard.addView(privateNote);
-        final EditText lookupField = field(
-                "Their exact username or email", "", false);
-        lookupField.setInputType(8193);
-        lookupField.setContentDescription(
-                "Exact username or email for private chat");
-        privateCard.addView(lookupField);
-        Button requestButton = primaryButton("Request private chat");
-        requestButton.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        requestButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.nodeServer.privateRequest(
-                        lookupField.getText().toString(), callback);
-            }
-        });
-        privateCard.addView(requestButton);
-        Button blockButton = plainButton("Block this username / email");
-        blockButton.setTextColor(DANGER);
-        LinearLayout.LayoutParams blParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        blParams.topMargin = dp(8);
-        blockButton.setLayoutParams(blParams);
-        blockButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.nodeServer.blockUser(
-                        lookupField.getText().toString(), callback);
-            }
-        });
-        privateCard.addView(blockButton);
-        Button loadRequests = plainButton("Load my private chat requests");
-        LinearLayout.LayoutParams lrParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        lrParams.topMargin = dp(8);
-        loadRequests.setLayoutParams(lrParams);
-        loadRequests.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.setPrivateStatus(
-                        "Asking the server for your requests…");
-                MainActivity.this.nodeServer
-                        .loadPrivateRequests(callback);
-            }
-        });
-        privateCard.addView(loadRequests);
-        TextView privateStatus = label("", 14, TEXT, false);
-        privateStatus.setPadding(0, dp(10), 0, 0);
-        this.privateStatusView = privateStatus;
-        privateCard.addView(privateStatus);
-        LinearLayout requestsLayout = new LinearLayout(this);
-        requestsLayout.setOrientation(1);
-        this.privateRequestsLayout = requestsLayout;
-        privateCard.addView(requestsLayout);
-        TextView contactNote = label("Your lookup details. The "
-                + "username must match your Home Assistant login "
-                + "username exactly — you cannot claim a different "
-                + "username. Saving an email emails you a one-time "
-                + "verification token; the email is NOT active for "
-                + "private-chat lookup or recovery until you type "
-                + "that token below and tap Verify email. Workers "
-                + "only get chats; heads and deputies run their own "
-                + "group on the server setup page.", 14, MUTED, false);
-        contactNote.setPadding(0, dp(16), 0, dp(12));
-        privateCard.addView(contactNote);
-        final EditText contactEmail = field("Your email", "", false);
-        contactEmail.setInputType(8193);
-        contactEmail.setContentDescription("Your email for lookup");
-        privateCard.addView(contactEmail);
-        final EditText contactUsername = field(
-                "Your Home Assistant login username",
-                this.nodeServer.savedUsername(), false);
-        contactUsername.setInputType(8193);
-        contactUsername.setContentDescription(
-                "Your Home Assistant login username");
-        privateCard.addView(contactUsername);
-        Button saveContact = plainButton("Save my lookup details");
-        saveContact.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
-        saveContact.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                String guard = NodeServerLogic.saveContactGuardMessage(
-                        contactEmail.getText().toString(),
-                        contactUsername.getText().toString());
-                if (!guard.isEmpty()) {
-                    MainActivity.this.setPrivateStatus(guard);
-                    return;
-                }
-                MainActivity.this.nodeServer.setMyContact(
-                        contactEmail.getText().toString(),
-                        contactUsername.getText().toString(),
-                        MainActivity.this.engine.username(), callback);
-            }
-        });
-        privateCard.addView(saveContact);
-        TextView verifyNote = label("Verify your email: type the "
-                + "one-time token from the email (it lasts one hour "
-                + "and works once). Until this succeeds, people "
-                + "cannot find you by that email and recovery email "
-                + "cannot use it. No token, or it expired? Tap "
-                + "\"Email me a new token\" — that saves your lookup "
-                + "details again and emails a new one.",
-                14, MUTED, false);
-        verifyNote.setPadding(0, dp(16), 0, dp(12));
-        privateCard.addView(verifyNote);
-        final EditText verifyToken = field(
-                "Verification token from email", "", false);
-        verifyToken.setInputType(8193);
-        verifyToken.setContentDescription(
-                "Email verification token");
-        privateCard.addView(verifyToken);
-        Button verifyButton = primaryButton("Verify email");
-        verifyButton.setLayoutParams(
-                new LinearLayout.LayoutParams(-1, -2));
-        verifyButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                MainActivity.this.nodeServer.verifyEmail(
-                        verifyToken.getText().toString(), callback);
-            }
-        });
-        privateCard.addView(verifyButton);
-        Button resendButton = plainButton("Email me a new token");
-        LinearLayout.LayoutParams rsParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        rsParams.topMargin = dp(8);
-        resendButton.setLayoutParams(rsParams);
-        resendButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                // The email box is never prefilled: with it blank
-                // the server would email no token, so stop here
-                // plainly instead of implying one was sent.
-                String guard = NodeServerLogic.resendTokenGuardMessage(
-                        contactEmail.getText().toString());
-                if (!guard.isEmpty()) {
-                    MainActivity.this.setPrivateStatus(guard);
-                    return;
-                }
-                // No separate resend action on the server:
-                // saving the same email again emails a new
-                // one-time token (server rate limit applies).
-                MainActivity.this.nodeServer.setMyContact(
-                        contactEmail.getText().toString(),
-                        contactUsername.getText().toString(),
-                        MainActivity.this.engine.username(), callback);
-            }
-        });
-        privateCard.addView(resendButton);
-        Button setupButton = plainButton(
-                "Open server setup page (heads / deputies)");
-        LinearLayout.LayoutParams suParams =
-                new LinearLayout.LayoutParams(-1, -2);
-        suParams.topMargin = dp(8);
-        setupButton.setLayoutParams(suParams);
-        setupButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View view) {
-                String[] error = {""};
-                NodeServerLogic.Server server = NodeServerLogic
-                        .parseServer(serverField.getText().toString(),
-                                error);
-                if (server == null) {
-                    MainActivity.this.setPrivateStatus(error[0]);
-                    return;
-                }
-                try {
-                    MainActivity.this.startActivity(new Intent(
-                            Intent.ACTION_VIEW,
-                            Uri.parse(NodeServerLogic
-                                    .setupPageUrl(server))));
-                } catch (Exception e) {
-                    MainActivity.this.setPrivateStatus(
-                            "No browser on this phone to open: "
-                            + NodeServerLogic.setupPageUrl(server));
-                }
-            }
-        });
-        privateCard.addView(setupButton);
-        layout.addView(privateCard);
-
-        // Locked groups on this phone: provisioned with a bundle
-        // from the admin. Server login above is for the server's
-        // group list/history; the keys below are what lock and
-        // unlock messages on the mesh.
+        // Locked groups on this phone: provisioned offline with
+        // a bundle from the admin/head, pasted below.  The keys
+        // below lock and unlock messages on the mesh; the signed
+        // mesh downlink is the only way locked messages arrive.
         flushLockedPending();
         this.lockedSeenCount = lockedMessageCount();
         final LockedStore lockedStore = LockedStore.get(this);
@@ -3806,7 +2943,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
         });
         lockedCard.addView(transportButton);
-        lockedCard.addView(label("Provisioning bundle (paste)", 13, MUTED, true));
+        lockedCard.addView(label("Provisioning bundle — paste it here", 15, TEXT, true));
         final EditText bundleField = field("Paste the bundle here", "", false);
         bundleField.setSingleLine(false);
         bundleField.setMinLines(3);
@@ -3816,7 +2953,9 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         bundleParams.topMargin = dp(12);
         bundleField.setLayoutParams(bundleParams);
         lockedCard.addView(bundleField);
-        Button importButton = primaryButton("Add locked group");
+        Button importButton = primaryButton("Add locked group from bundle");
+        importButton.setMinHeight(dp(64));
+        importButton.setTextSize(18.0f);
         importButton.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
         importButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
@@ -3833,7 +2972,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                     lockedStore.save();
                 }
                 MainActivity.this.selectedLockedTag = bundle.groupTagHex;
-                MainActivity.this.showNodeServer();
+                MainActivity.this.showLockedGroups();
                 Toast.makeText(MainActivity.this,
                         "Locked group added: " + bundle.groupName,
                         Toast.LENGTH_LONG).show();
@@ -3857,7 +2996,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             groupButton.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View view) {
                     MainActivity.this.selectedLockedTag = group.tagHex;
-                    MainActivity.this.showNodeServer();
+                    MainActivity.this.showLockedGroups();
                 }
             });
             lockedCard.addView(groupButton);
@@ -3926,18 +3065,18 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 @Override public void onTextChanged(
                         CharSequence s, int a, int b, int c) {
                     int bytes = Logic.utf8Bytes(s.toString());
-                    byteCount.setText(bytes + " / " + Mlg1.MAX_PLAINTEXT
+                    byteCount.setText(bytes + " / " + Mlg1.MAX_MESSAGE_BYTES
                             + " bytes");
                     byteCount.setTextColor(
-                            bytes > Mlg1.MAX_PLAINTEXT ? DANGER : MUTED);
+                            bytes > Mlg1.MAX_MESSAGE_BYTES ? DANGER : MUTED);
                 }
                 @Override public void afterTextChanged(Editable s) { }
             });
             byteCount.setText(Logic.utf8Bytes(this.lockedComposerDraft)
-                    + " / " + Mlg1.MAX_PLAINTEXT + " bytes");
+                    + " / " + Mlg1.MAX_MESSAGE_BYTES + " bytes");
             lockedCard.addView(composer);
             lockedCard.addView(locationAttachButton(composer,
-                    Mlg1.MAX_PLAINTEXT,
+                    Mlg1.MAX_MESSAGE_BYTES,
                     "Attach my location to this locked message"));
             Button sendLocked = primaryButton("Send locked");
             sendLocked.setLayoutParams(new LinearLayout.LayoutParams(-1, -2));
@@ -3967,7 +3106,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                     composer.setText("");
                     MainActivity.this.lockedComposerDraft = "";
                     MainActivity.this.flushLockedPending();
-                    MainActivity.this.showNodeServer();
+                    MainActivity.this.showLockedGroups();
                     Toast.makeText(MainActivity.this,
                             MainActivity.this.direct.latchedConnected()
                                     ? "Locked message sent to the radio."
@@ -3992,7 +3131,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                         lockedStore.save();
                     }
                     MainActivity.this.selectedLockedTag = "";
-                    MainActivity.this.showNodeServer();
+                    MainActivity.this.showLockedGroups();
                 }
             });
             lockedCard.addView(removeButton);
@@ -4021,25 +3160,22 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayoutRootLayout.addView(scrollView, new LinearLayout.LayoutParams(-1, 0, 1.0f));
         // Connection & device first (was the Device tab).
         addDeviceSection(linearLayout);
-        // Separate node-network server login (locked groups). This
-        // has nothing to do with the at-home connection above.
+        // Locked groups: offline bundle + mesh only.
         LinearLayout nodeCard = card();
         nodeCard.addView(sectionTitle("Locked groups"));
-        nodeCard.addView(label(this.nodeServer.loggedIn()
-                ? "Logged in to the node-network server as "
-                        + this.nodeServer.savedUsername() + "."
-                : "Locked groups live on the node-network server. "
-                        + "Log in there with your username and password. "
-                        + "You do not need your own Home Assistant for this.",
+        nodeCard.addView(label("Locked groups work over the "
+                + "Meshtastic mesh only. No login and no internet: "
+                + "paste the provisioning bundle your admin or head "
+                + "gave you, then send and receive over the mesh.",
                 14, MUTED, false));
-        Button nodeButton = primaryButton("Locked groups & server login");
+        Button nodeButton = primaryButton("Locked groups");
         LinearLayout.LayoutParams nodeParams =
                 new LinearLayout.LayoutParams(-1, -2);
         nodeParams.topMargin = dp(12);
         nodeButton.setLayoutParams(nodeParams);
         nodeButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
-                MainActivity.this.showNodeServer();
+                MainActivity.this.showLockedGroups();
             }
         });
         nodeCard.addView(nodeButton);
@@ -4150,7 +3286,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.29\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.30\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);
@@ -4217,7 +3353,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         if ("chat".equals(this.screen) && this.chatThreadOpen) {
             this.chatThreadOpen = false;
             showChat();
-        } else if ("nodeserver".equals(this.screen)) {
+        } else if ("locked".equals(this.screen)) {
             showSettings();
         } else if ("settings".equals(this.screen)
                 || "map".equals(this.screen)) {

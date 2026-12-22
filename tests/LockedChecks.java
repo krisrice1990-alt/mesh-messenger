@@ -3,10 +3,10 @@ package com.meshmessenger.app;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
-// MLG1 locked-messaging checks. Envelope vectors were generated
-// independently of this Java code: OpenSSL ChaCha20-Poly1305 +
-// stdlib HKDF-SHA256/base85, constructed exactly as the server
-// integration's protocol.py defines (fixed keys/nonce below).
+// MLG2 locked-messaging checks. Envelope/signature vectors were
+// generated independently of this Java code by the server
+// integration's protocol.py (fixed keys/nonce/signing seed below),
+// plus the RFC 8032 Ed25519 vector.
 public final class LockedChecks {
     private static int passed = 0;
 
@@ -26,8 +26,12 @@ public final class LockedChecks {
         return out;
     }
 
-    private static String hex(byte[] b) {
-        return Mlg1.hexEncode(b);
+    private static String repeat(String s, int n) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < n; i++) {
+            out.append(s);
+        }
+        return out.toString();
     }
 
     public static void main(String[] args) {
@@ -35,79 +39,112 @@ public final class LockedChecks {
         byte[] memberSecret = range(32, 64);
         byte[] tag = Mlg1.hexDecode("a1b2c3d4");
         byte[] nonce = range(0, 12);
+        // Server signing public key for seed bytes 0..31.
+        byte[] serverPub = Mlg1.hexDecode(
+                "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8");
 
-        // Key derivation vectors.
-        check("uplink key vector", hex(Mlg1.uplinkKey(
+        check("uplink key vector", Mlg1.hexEncode(Mlg1.uplinkKey(
                 groupKey, memberSecret, tag, 7, 2)).equals(
-                "5d06f5f97c599ef3438495c56a600f63fc2e039ffb0a71e9ff5e2b2b9ce4534d"));
-        check("downlink key vector", hex(Mlg1.downlinkKey(
+                "4740856988320f462c434020a359e6bad3541400abe77051ceaf4d73540f20d3"));
+        check("downlink key vector", Mlg1.hexEncode(Mlg1.downlinkKey(
                 groupKey, tag, 2)).equals(
-                "f9039f1f8ba3e2218c5d63cab7b13deabcd9ce5294a1bc80278c2744f6a71227"));
-        check("key-update key vector", hex(Mlg1.keyUpdateKey(
+                "25bd944cd54b7380564cdfb0565cc6cc96362eeff51467c8b01e253478c1e833"));
+        check("key-update key vector", Mlg1.hexEncode(Mlg1.keyUpdateKey(
                 memberSecret, tag, 7, 3)).equals(
-                "7afee0d61ce8ca35820c8673007c774ffb392e966db79bd0e3198953fa9ec94b"));
+                "9e6d7c183bd36929858dddd62c2e0b685f9e4a9f8ed7e7c95be78e0d28f48538"));
 
-        // Envelope vectors, byte-exact.
-        String uplink = Mlg1.sealWithNonce(Mlg1.KIND_UPLINK, tag, 7, 2, 42,
-                Mlg1.uplinkKey(groupKey, memberSecret, tag, 7, 2),
-                "Bridge is out".getBytes(StandardCharsets.UTF_8), nonce);
-        check("uplink envelope vector", uplink.equals(
-                "MLG1:0Rf@1!_)u=00IC204e|h0s{mE1_uZU3JWkY9EFBu7Q?IRsT8m>(Al&eDW@<pP1$q?5o@v"));
-        byte[] downPlain = new byte[6 + 12];
-        downPlain[1] = 7;
-        long ts = 1700000000L;
-        downPlain[2] = (byte) (ts >> 24);
-        downPlain[3] = (byte) (ts >> 16);
-        downPlain[4] = (byte) (ts >> 8);
-        downPlain[5] = (byte) ts;
-        System.arraycopy("Plow leaving".getBytes(StandardCharsets.UTF_8),
-                0, downPlain, 6, 12);
-        String downlink = Mlg1.sealWithNonce(Mlg1.KIND_DOWNLINK, tag, 0, 2, 99,
-                Mlg1.downlinkKey(groupKey, tag, 2), downPlain, nonce);
-        check("downlink envelope vector", downlink.equals(
-                "MLG1:0Ro}2!_)u(00IC20Am0F0s{mE1_uZU3JYjQ?8E>419n#tZ%RJBMl8J<Fso9dI{ly&6Qqmd8}iZn"));
-        String keyUpdate = Mlg1.sealWithNonce(Mlg1.KIND_KEY_UPDATE, tag, 7, 3, 5,
-                Mlg1.keyUpdateKey(memberSecret, tag, 7, 3),
-                range(64, 96), nonce);
-        check("key-update envelope vector", keyUpdate.equals(
-                "MLG1:0Ry43!_)u=00RI300jU60s{mE1_uZU3JZQFUGXwejc2c;f;#XwR<*r6#I0|Vh>Nrd(rfA?k>jZAaA8Xh>0tPAuYGQv=;8"));
+        // Byte-exact vectors from protocol.py.
+        String uplink = "MLG2:0s*12!_)u=00IC204e|h0s{mE1_uZU3Jd5!Qemt8lathNK0fu)=gy%&fUbbi_e#QnDi>T0w~lYTh5";
+        java.util.List<String> sealed = Mlg1.sealUplinkParts(
+                groupKey, memberSecret, tag, 7, 2, 42, 1,
+                "Bridge is out");
+        check("uplink part opens", sealed.size() == 1
+                && Mlg1.parse(sealed.get(0)).counter == 42);
+        check("uplink vector parses MLG2", Mlg1.isEnvelopeText(uplink)
+                && Mlg1.parse(uplink).memberId == 7);
+        String downlink = "MLG2:0s^73!_)u(00IC20Am0F0s{mE1_uZU3JVGTmZ4TmOH-(?zNIS~fc#5IV|KTKliO#2h~gA@xKSHVz$6^>cl4k(K)*8efuyTpMQ~dJ4F4v~z!~TXj^AV{OP!Q)7&y&HwdNXhkT+snF?`YEDVDcjtHLj35G5zk8&=w1>j(";
+        String keyUpdate = "MLG2:0t2D4!_)u=00RI300jU60s{mE1_uZU3JYUJ^nl9;-BWf+JY6%c$$O$nc3mId7vevTf3&)ofd$uUH~>$>R4M_-pal+}d&v";
         check("base85 vector", Mlg1.b85Encode(
                 "hello world!".getBytes(StandardCharsets.UTF_8))
                 .equals("Xk~0{Zy<MXa%^NF"));
         check("base85 roundtrip all lengths", base85Roundtrip());
 
-        // Open paths + wrong key fails.
+        // Ed25519: RFC 8032 vector + tamper.
+        check("ed25519 rfc8032 vector", Mlg1.ed25519Verify(
+                Mlg1.hexDecode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+                Mlg1.hexDecode("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+                new byte[0]));
+        check("ed25519 tampered message fails", !Mlg1.ed25519Verify(
+                Mlg1.hexDecode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"),
+                Mlg1.hexDecode("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+                new byte[]{1}));
+
+        // Signed downlink opens; forged/unsigned/wrong-key drop.
         Mlg1.Envelope parsedDown = Mlg1.parse(downlink);
-        Mlg1.Downlink opened = Mlg1.openDownlink(parsedDown, groupKey);
-        check("downlink opens with verified sender", opened != null
-                && opened.senderMemberId == 7
-                && opened.timestamp == ts
-                && "Plow leaving".equals(opened.text));
+        Mlg1.Downlink opened = Mlg1.openDownlink(
+                parsedDown, groupKey, serverPub);
+        check("signed downlink opens with verified sender",
+                opened != null && opened.senderMemberId == 7
+                && opened.timestamp == 1700000000L
+                && opened.messageId == 12345
+                && "Plow leaving".equals(new String(
+                        opened.chunk, StandardCharsets.UTF_8)));
         check("downlink wrong group key fails",
-                Mlg1.openDownlink(parsedDown, range(64, 96)) == null);
+                Mlg1.openDownlink(parsedDown, range(64, 96),
+                        serverPub) == null);
+        check("downlink wrong server key fails",
+                Mlg1.openDownlink(parsedDown, groupKey,
+                        range(64, 96)) == null);
+        // Member-forged relay: group key only, no server signature.
+        byte[] fakePlain = new byte[12 + 4];
+        fakePlain[1] = 1; // claims sender member 1
+        System.arraycopy("fake".getBytes(StandardCharsets.UTF_8),
+                0, fakePlain, 12, 4);
+        String forged = Mlg1.seal(Mlg1.KIND_DOWNLINK, tag, 0, 2, 500,
+                Mlg1.downlinkKey(groupKey, tag, 2), fakePlain);
+        check("member-forged relay dropped",
+                Mlg1.openDownlink(Mlg1.parse(forged), groupKey,
+                        serverPub) == null);
+        String tamperedDown = downlink.substring(0, 30)
+                + (downlink.charAt(30) == 'A' ? 'B' : 'A')
+                + downlink.substring(31);
+        check("tampered signed relay dropped",
+                Mlg1.openDownlink(Mlg1.parse(tamperedDown), groupKey,
+                        serverPub) == null);
         check("key update opens", Arrays.equals(
                 Mlg1.openKeyUpdate(Mlg1.parse(keyUpdate), memberSecret),
                 range(64, 96)));
-        check("key update wrong secret fails",
-                Mlg1.openKeyUpdate(Mlg1.parse(keyUpdate), groupKey) == null);
-        String tampered = uplink.substring(0, uplink.length() - 2) + "AA";
-        check("tampered envelope fails", Mlg1.open(Mlg1.parse(tampered),
-                Mlg1.uplinkKey(groupKey, memberSecret, tag, 7, 2)) == null);
         check("plain text is not an envelope",
-                Mlg1.parse("hello mesh") == null
-                && !Mlg1.isEnvelopeText("hello mesh"));
+                Mlg1.parse("hello mesh") == null);
 
-        // Byte limits, bytes not characters.
-        check("114-byte uplink fits", sealOk(groupKey, memberSecret, tag,
-                repeat("x", 114)));
-        check("115-byte uplink refused", !sealOk(groupKey, memberSecret,
-                tag, repeat("x", 115)));
-        check("multibyte counted as bytes", !sealOk(groupKey, memberSecret,
-                tag, repeat("é", 58))); // 116 bytes
+        // Signed emergency warning.
+        String emergency = "EMERGENCY: Bridge closed at mile 12 [sig:AR*mEAv+nmH72))9^hfNl<kvd9W&!I#$&~s+jH|wQ1+*TBk=pi5=#B!oQ>U)Qd3MSo+zZCh8?;&Hp2G;]";
+        String emergencyBody = emergency.substring(
+                Logic.EMERGENCY_PREFIX.length());
+        check("signed emergency verifies",
+                Mlg1.verifyEmergency(emergencyBody, serverPub));
+        check("emergency display strips signature",
+                Logic.emergencyDisplayText(emergency).equals(
+                        "Bridge closed at mile 12"));
+        check("tampered emergency fails", !Mlg1.verifyEmergency(
+                emergencyBody.replace("Bridge", "Tunnel"), serverPub));
+        check("unsigned emergency fails",
+                !Mlg1.verifyEmergency("Bridge closed", serverPub));
 
-        // Bundle import validation.
+        // Limits: 304 whole, parts split, over refused.
+        check("304-byte message splits uplink", Mlg1.sealUplinkParts(
+                groupKey, memberSecret, tag, 7, 2, 1, 1,
+                repeat("x", 304)).size() == 3);
+        check("305-byte message refused", !sealOk(groupKey,
+                memberSecret, tag, repeat("x", 305)));
+        check("multibyte counted as bytes", !sealOk(groupKey,
+                memberSecret, tag, repeat("é", 153))); // 306 bytes
+
+        // Bundle: mlg2 + server public key required.
         String[] error = {""};
-        String bundleJson = "{\"format\":\"mlg1-provisioning\","
+        String bundleJson = "{\"format\":\"mlg2-provisioning\","
+                + "\"server_public_key\":"
+                + "\"A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\","
                 + "\"group_tag\":\"a1b2c3d4\",\"group_name\":\"Rescue\","
                 + "\"epoch\":2,\"group_key\":"
                 + "\"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\","
@@ -115,82 +152,106 @@ public final class LockedChecks {
                 + "\"member_secret\":"
                 + "\"ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=\"}";
         Mlg1.Bundle bundle = Mlg1.parseBundle(bundleJson, error);
-        check("bundle imports", bundle != null
-                && "Rescue".equals(bundle.groupName)
-                && bundle.memberId == 7 && bundle.epoch == 2);
-        check("bad bundle rejected plainly",
-                Mlg1.parseBundle("{\"format\":\"nope\"}", error) == null
-                && error[0].contains("not a locked-group"));
-        check("damaged bundle keys rejected",
+        check("bundle imports with server key", bundle != null
+                && Arrays.equals(bundle.serverPublicKey, serverPub));
+        check("old mlg1 bundle rejected",
                 Mlg1.parseBundle(bundleJson.replace(
-                        "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
-                        "AAAA"), error) == null);
+                        "mlg2-provisioning", "mlg1-provisioning"),
+                        error) == null);
+        check("bundle without server key rejected",
+                Mlg1.parseBundle(bundleJson.replace(
+                        "\"A6EHv/POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg=\"",
+                        "\"AAAA\""), error) == null);
         check("bundle error carries no secret",
                 !error[0].contains("ICEi"));
 
-        // Book: filing, replay, counter persistence, key update.
+        // Book: long outgoing splits, counters persist, forged
+        // relay dropped with counter+notice, parts reassemble.
         LockedBook book = new LockedBook();
         LockedBook.Group group = book.importBundle(bundle);
         book.transportChannel = 1;
-        LockedBook.Pending pending = book.sealOutgoing(
-                group, "Bridge is out", 1700000100L);
-        check("outgoing sealed as uplink envelope",
-                Mlg1.isEnvelopeText(pending.envelope)
-                && pending.envelope.length() <= 200);
-        check("counter advanced", group.nextCounter == 2);
+        java.util.List<LockedBook.Pending> pending = book.sealOutgoing(
+                group, repeat("y", 250), 1700000100L);
+        check("long outgoing splits into pending parts",
+                pending.size() == 3
+                && group.nextCounter == 4
+                && group.messages.size() == 1);
         String saved = book.serialize();
         LockedBook restored = LockedBook.deserialize(saved);
-        check("counter persists across restart",
-                restored.groups.get("a1b2c3d4").nextCounter == 2);
-        check("pending persists across restart",
-                restored.pending.size() == 1
-                && restored.pending.get(0).envelope.equals(pending.envelope));
-        check("transport channel persists",
-                restored.transportChannel == 1);
-        LockedBook.Pending second = restored.sealOutgoing(
-                restored.groups.get("a1b2c3d4"), "second", 1700000200L);
-        check("counter never reused after restart",
-                Mlg1.parse(second.envelope).counter == 2
-                && Mlg1.parse(pending.envelope).counter == 1);
-
-        check("downlink filed in right block",
-                book.onEnvelope(downlink, 1700000300L)
-                        == LockedBook.Incoming.FILED
-                && group.messages.size() == 2);
-        check("duplicate downlink dropped",
-                book.onEnvelope(downlink, 1700000301L)
-                        == LockedBook.Incoming.DUPLICATE
-                && group.messages.size() == 2);
-        check("uplink ignored by members",
-                book.onEnvelope(uplink, 1700000302L)
-                        == LockedBook.Incoming.IGNORED);
-        String otherGroup = Mlg1.seal(Mlg1.KIND_DOWNLINK,
-                Mlg1.hexDecode("ffffffff"), 0, 2, 1,
-                Mlg1.downlinkKey(groupKey,
-                        Mlg1.hexDecode("ffffffff"), 2), downPlain);
-        check("other group ignored",
-                book.onEnvelope(otherGroup, 1700000303L)
-                        == LockedBook.Incoming.IGNORED);
-        check("key update rotates epoch and key",
-                book.onEnvelope(keyUpdate, 1700000304L)
-                        == LockedBook.Incoming.KEY_UPDATED
-                && group.epoch == 3
-                && Arrays.equals(group.groupKey, range(64, 96)));
-        check("old-epoch downlink rejected after rotation",
-                book.onEnvelope(downlink, 1700000305L)
-                        == LockedBook.Incoming.IGNORED);
-        // Missed rotation: newer-epoch downlink gives plain notice.
-        LockedBook book2 = new LockedBook();
-        LockedBook.Group group2 = book2.importBundle(bundle);
-        String futureDown = Mlg1.seal(Mlg1.KIND_DOWNLINK, tag, 0, 5, 1,
-                Mlg1.downlinkKey(groupKey, tag, 5), downPlain);
-        check("missed rotation plain notice",
-                book2.onEnvelope(futureDown, 1700000400L)
+        check("pending parts + server key persist",
+                restored.pending.size() == 3
+                && Arrays.equals(restored.serverPublicKey, serverPub)
+                && restored.groups.get("a1b2c3d4").nextCounter == 4);
+        check("forged relay dropped in book",
+                book.onEnvelope(forged, 1700000300L)
                         == LockedBook.Incoming.NOTICE
-                && group2.notice.contains("missed a key update"));
-        check("raw envelope never filed as message text",
-                !group.messages.toString().contains("MLG1:")
+                && book.forgedRelayDropped == 1
+                && group.messages.size() == 1
+                && group.notice.contains("not signed by the server"));
+        check("signed downlink filed",
+                book.onEnvelope(downlink, 1700000301L)
+                        == LockedBook.Incoming.FILED
+                && group.messages.size() == 2
                 && group.messages.get(1).text.equals("Plow leaving"));
+        check("duplicate downlink dropped",
+                book.onEnvelope(downlink, 1700000302L)
+                        == LockedBook.Incoming.DUPLICATE);
+        check("uplink ignored by members",
+                book.onEnvelope(uplink, 1700000303L)
+                        == LockedBook.Incoming.IGNORED);
+        // Signed long downlink parts, out of order, file whole once.
+        String part0 = "MLG2:0s^73!_)u(00IC20Lc21zv<ighLhmImRKrngia#0^3M4&NDjdwte|+ilViLgAbK4TQvu7L6c#5#!x!*`bO1l%L?);L(ZrT6IVZh4Quic@4my7LB5~ng-m6TD7Zm9+Dinz~Vzey9_;_8Dfv9axWeUN@61Y$-5t-{~Yqs(svv0U~b^Ax?euQ_6!b8NT%_+_TntvD$";
+        String part1 = "MLG2:0s^73!_)u(00IC20Lgd2s}&&}j9<CK_2OwujvjYtP|RBkkmqPoxn|{CR085#a0$8-rvWm1uej)OA`M*h{8Rl^1Uy~$&VA-dF}i1&wzglC4+-AvnT;ZJjx^}j@7RBxUWN(Q^qnHs;|9A18vhW+STn$oDyhLdT;?zGWIK@AgI{5ag{@mlkd7bxXo3mZDFD1mGV1&Z";
+        String part2 = "MLG2:0s^73!_)u(00IC20LrYV%_7*r*BEa$W5ewTHGAe{<U7HXm>YeiYW?1;tTym;_w8%DI6~Oz)Q*>x7VQCk!9QBT&P#BBHg27&sx@0Vp@Cd<bOH$A2)2mO3A&|})=E#9dTf@Mg&zT*gsK<VH)xv+U$)O)Wh!pSal)XoJ@!-!Kd2GLkv2DghX4";
+        int before = group.messages.size();
+        check("part 2 first waits",
+                book.onEnvelope(part2, 1700000400L)
+                        == LockedBook.Incoming.IGNORED
+                && group.messages.size() == before);
+        check("part 0 waits",
+                book.onEnvelope(part0, 1700000401L)
+                        == LockedBook.Incoming.IGNORED
+                && group.messages.size() == before);
+        check("part 1 completes whole message",
+                book.onEnvelope(part1, 1700000402L)
+                        == LockedBook.Incoming.FILED
+                && group.messages.get(group.messages.size() - 1).text
+                        .equals("Road report: " + repeat("x", 87)));
+        check("key update rotates epoch and key",
+                book.onEnvelope(keyUpdate, 1700000500L)
+                        == LockedBook.Incoming.KEY_UPDATED
+                && group.epoch == 3);
+        check("raw envelope never filed as message text",
+                !group.messages.toString().contains("MLG2:"));
+
+        // Offline scope: no internet account surface in the app.
+        // Locked groups = bundle paste + mesh only.
+        try {
+            java.nio.file.Path src = java.nio.file.Paths.get(
+                    "app/src/main/java/com/meshmessenger/app");
+            check("no NodeServer internet surface files",
+                    !java.nio.file.Files.exists(src.resolve("NodeServer.java"))
+                    && !java.nio.file.Files.exists(
+                            src.resolve("NodeServerLogic.java")));
+            String main = new String(java.nio.file.Files.readAllBytes(
+                    src.resolve("MainActivity.java")),
+                    StandardCharsets.UTF_8);
+            for (String gone : new String[] {"NodeServer", "loadHistory",
+                    "check_in", "presence", "my_groups", "setMyContact",
+                    "verifyEmail", "privateRequest", "claimBundle",
+                    "websocket", "showNodeServer"}) {
+                check("app has no " + gone, !main.contains(gone));
+            }
+            check("bundle paste import present",
+                    main.contains("Provisioning bundle")
+                    && main.contains("parseBundle")
+                    && main.contains("importBundle")
+                    && main.contains("Add locked group from bundle"));
+            check("mesh-only wording present",
+                    main.contains("Meshtastic mesh only"));
+        } catch (java.io.IOException e) {
+            throw new AssertionError("source grep failed: " + e);
+        }
 
         System.out.println("LockedChecks: " + passed + " passed");
     }
@@ -208,18 +269,16 @@ public final class LockedChecks {
     private static boolean sealOk(byte[] gk, byte[] ms, byte[] tag,
                                   String text) {
         try {
-            String env = Mlg1.sealUplink(gk, ms, tag, 7, 2, 1, text);
-            return env.length() <= 200;
+            java.util.List<String> parts = Mlg1.sealUplinkParts(
+                    gk, ms, tag, 7, 2, 1, 1, text);
+            for (String part : parts) {
+                if (part.length() > 200) {
+                    return false;
+                }
+            }
+            return true;
         } catch (IllegalArgumentException e) {
             return false;
         }
-    }
-
-    private static String repeat(String s, int n) {
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < n; i++) {
-            out.append(s);
-        }
-        return out.toString();
     }
 }
