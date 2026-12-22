@@ -4,6 +4,12 @@ Android messaging app for Meshtastic through Home Assistant.
 
 Privacy, chat rules, admin access, and honest limits: [POLICY.md](POLICY.md) — same words in the app and on the setup web page.
 
+## The integration
+
+Meshtastic Locked Groups integration: https://github.com/krisrice1990-alt/meshtastic-locked-groups
+
+The integration goes with this app. They talk over Meshtastic only, no internet.
+
 ## How it connects
 
 - **Home Assistant TCP proxy, automatic.** Open the app on the same Wi-Fi as Home Assistant and it finds Home Assistant by itself (saved address, mDNS, `homeassistant.local`, then a subnet scan for the Home Assistant web port) and connects to the Meshtastic TCP proxy on port 4403. No button tap needed.
