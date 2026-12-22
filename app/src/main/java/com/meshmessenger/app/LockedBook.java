@@ -41,6 +41,8 @@ public final class LockedBook {
         public final List<Message> messages = new ArrayList<>();
         public final Map<Integer, String> memberNames = new LinkedHashMap<>();
         public String notice = "";
+        // group (locked section) | public_private | public_group
+        public String kind = "group";
     }
 
     public static final class Pending {
@@ -142,6 +144,26 @@ public final class LockedBook {
     // Kept only to migrate old groups; new groups carry their
     // own slot from their bundle.
     public int transportChannel = -1;
+    // Public Access sign-in state (separate from locked groups).
+    public String publicUsername = "";
+    public byte[] accountSecret;
+    public byte[] serverXPublicKey;
+    public int publicTransportSlot = 1;
+    public String publicStatus = "";
+    public java.util.List<String> publicContacts = new ArrayList<>();
+    public java.util.List<String> publicBlocked = new ArrayList<>();
+    public java.util.List<String> publicRequestsIn = new ArrayList<>();
+    public java.util.List<String> publicRequestsOut = new ArrayList<>();
+    public java.util.List<String> publicInvites = new ArrayList<>();
+    public final java.util.List<String> publicPendingFrames =
+            new ArrayList<>();
+    public String publicPendingOp = "";
+    public String publicPendingNonce = "";
+    public byte[] publicPendingShared;
+    public String publicReplyId = "";
+    public int publicReplyCount = 0;
+    public final java.util.Map<Integer, byte[]> publicReplyParts =
+            new java.util.HashMap<>();
 
     public Group importBundle(Mlg1.Bundle b) {
         Group g = this.groups.get(b.groupTagHex);
@@ -175,8 +197,12 @@ public final class LockedBook {
     // is taken from the group and advanced here; the caller must
     // persist the book before the envelope goes on the radio, so a
     // restart can never reuse a counter.
-    public java.util.List<Pending> sealOutgoing(Group g, String text,
+    public java.util.List<Pending> sealOutgoing(Group g, String rawText,
                                                 long nowSeconds) {
+        // Wire/history form is the shortcode (:smile:); screens
+        // expand it. Cap is checked on the wire form.
+        String text = Logic.encodeEmojiShortcodes(
+                rawText == null ? "" : rawText);
         byte[] plain = text.getBytes(StandardCharsets.UTF_8);
         if (plain.length == 0) {
             throw new IllegalArgumentException("Type a message first.");
@@ -339,6 +365,11 @@ public final class LockedBook {
             return "You";
         }
         String name = g.memberNames.get(m.senderMemberId);
+        if ((name == null || name.isEmpty()) && m.text != null
+                && (m.text.startsWith("Admin joined this chat.")
+                    || m.text.equals("Admin left this chat."))) {
+            return "Admin";
+        }
         return name == null || name.isEmpty()
                 ? "Member " + m.senderMemberId : name;
     }
@@ -362,6 +393,8 @@ public final class LockedBook {
             }
             firstGroup = false;
             out.append("{\"tag\":\"").append(g.tagHex)
+                    .append("\",\"kind\":\"")
+                    .append(JsonMini.jsonEscape(g.kind))
                     .append("\",\"name\":\"")
                     .append(JsonMini.jsonEscape(g.name))
                     .append("\",\"epoch\":").append(g.epoch)
@@ -431,8 +464,47 @@ public final class LockedBook {
                     .append(JsonMini.jsonEscape(p.text))
                     .append("\"}");
         }
-        out.append("]}");
+        out.append("],\"public_username\":\"")
+                .append(JsonMini.jsonEscape(this.publicUsername))
+                .append("\",\"account_secret\":\"")
+                .append(this.accountSecret == null ? ""
+                        : Base64.getEncoder().encodeToString(
+                                this.accountSecret))
+                .append("\",\"server_x_public_key\":\"")
+                .append(this.serverXPublicKey == null ? ""
+                        : Base64.getEncoder().encodeToString(
+                                this.serverXPublicKey))
+                .append("\",\"public_transport_slot\":")
+                .append(this.publicTransportSlot)
+                .append(",\"public_contacts\":\"")
+                .append(JsonMini.jsonEscape(
+                        String.join("\n", this.publicContacts)))
+                .append("\",\"public_blocked\":\"")
+                .append(JsonMini.jsonEscape(
+                        String.join("\n", this.publicBlocked)))
+                .append("\",\"public_requests_in\":\"")
+                .append(JsonMini.jsonEscape(
+                        String.join("\n", this.publicRequestsIn)))
+                .append("\",\"public_requests_out\":\"")
+                .append(JsonMini.jsonEscape(
+                        String.join("\n", this.publicRequestsOut)))
+                .append("\",\"public_invites\":\"")
+                .append(JsonMini.jsonEscape(
+                        String.join("\n", this.publicInvites)))
+                .append("\"}");
         return out.toString();
+    }
+
+    private static java.util.List<String> splitLines(String text) {
+        java.util.List<String> out = new ArrayList<>();
+        if (text != null && !text.isEmpty()) {
+            for (String line : text.split("\n")) {
+                if (!line.isEmpty()) {
+                    out.add(line);
+                }
+            }
+        }
+        return out;
     }
 
     // Tolerant load: a damaged book loads as empty rather than
@@ -457,6 +529,36 @@ public final class LockedBook {
             }
             book.forgedRelayDropped = JsonMini.jsonLong(
                     json, "forged_dropped", 0);
+            book.publicUsername = JsonMini.jsonString(
+                    json, "public_username");
+            String accountSecret = JsonMini.jsonString(
+                    json, "account_secret");
+            if (!accountSecret.isEmpty()) {
+                try {
+                    book.accountSecret = Base64.getDecoder()
+                            .decode(accountSecret);
+                } catch (IllegalArgumentException ignored) { }
+            }
+            String serverX = JsonMini.jsonString(
+                    json, "server_x_public_key");
+            if (!serverX.isEmpty()) {
+                try {
+                    book.serverXPublicKey = Base64.getDecoder()
+                            .decode(serverX);
+                } catch (IllegalArgumentException ignored) { }
+            }
+            book.publicTransportSlot = (int) JsonMini.jsonLong(
+                    json, "public_transport_slot", 1);
+            book.publicContacts = splitLines(JsonMini.jsonString(
+                    json, "public_contacts"));
+            book.publicBlocked = splitLines(JsonMini.jsonString(
+                    json, "public_blocked"));
+            book.publicRequestsIn = splitLines(JsonMini.jsonString(
+                    json, "public_requests_in"));
+            book.publicRequestsOut = splitLines(JsonMini.jsonString(
+                    json, "public_requests_out"));
+            book.publicInvites = splitLines(JsonMini.jsonString(
+                    json, "public_invites"));
             for (String obj : splitObjects(json, "\"tag\"")) {
                 // Pending entries also carry "tag"; they are parsed
                 // below from the pending section only.
@@ -465,6 +567,8 @@ public final class LockedBook {
                 }
                 Group g = new Group();
                 g.tagHex = JsonMini.jsonString(obj, "tag");
+                String kind = JsonMini.jsonString(obj, "kind");
+                g.kind = kind.isEmpty() ? "group" : kind;
                 g.name = JsonMini.jsonString(obj, "name");
                 g.epoch = (int) JsonMini.jsonLong(obj, "epoch", 0);
                 long slot = JsonMini.jsonLong(obj, "channel_slot", -1);

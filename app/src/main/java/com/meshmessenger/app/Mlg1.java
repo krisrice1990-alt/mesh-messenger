@@ -32,9 +32,9 @@ public final class Mlg1 {
     // Signed downlink chunk: 114 - 64 signature - 12 meta = 38.
     public static final int MAX_DOWNLINK_CHUNK = 38;
     public static final int MAX_UPLINK_CHUNK = 108;
-    public static final int MAX_PARTS = 8;
+    public static final int MAX_PARTS = 16;
     public static final int MAX_MESSAGE_BYTES =
-            MAX_PARTS * MAX_DOWNLINK_CHUNK; // 304, both directions
+            MAX_PARTS * MAX_DOWNLINK_CHUNK; // 608, both directions
     public static final int SIGNATURE_BYTES = 64;
 
     public static final class Envelope {

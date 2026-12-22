@@ -827,6 +827,83 @@ public final class UnitChecks {
                 && "no-fix".equals(Logic.locationAttachAction(true, false))
                 && "attach".equals(Logic.locationAttachAction(true, true)));
 
+        // Quick emoji row insert + caps.
+        check("emoji row common set",
+                Logic.QUICK_EMOJIS.length >= 16
+                && "😀".equals(Logic.QUICK_EMOJIS[0]));
+        check("emoji inserts at cursor",
+                "hi 😀there".equals(Logic.insertEmojiWithinLimit(
+                        "hi there", 3, 3, "😀", 200)));
+        check("emoji replaces selection",
+                "hi 👍".equals(Logic.insertEmojiWithinLimit(
+                        "hi you", 3, 6, "👍", 608)));
+        StringBuilder nearPlain = new StringBuilder();
+        for (int i = 0; i < 197; i++) {
+            nearPlain.append('x');
+        }
+        check("emoji cap 200 plain counts utf8",
+                Logic.insertEmojiWithinLimit(
+                        nearPlain.toString(), 197, 197, "😀", 200) == null
+                && Logic.insertEmojiWithinLimit(
+                        nearPlain.toString(), 197, 197, "x", 200) != null);
+        StringBuilder nearLocked = new StringBuilder();
+        for (int i = 0; i < 605; i++) {
+            nearLocked.append('x');
+        }
+        check("emoji cap 608 locked counts utf8",
+                Logic.insertEmojiWithinLimit(
+                        nearLocked.toString(), 605, 605, "😀", 608) == null
+                && Logic.insertEmojiWithinLimit(
+                        nearLocked.substring(0, 604), 604, 604,
+                        "😀", 608) != null);
+        // Location precision choices round before sending.
+        check("location approximate rounds to about 1 km",
+                "[loc:49.18,-57.42]".equals(Logic.formatLocation(
+                        49.182806d, -57.415366d,
+                        Logic.LOCATION_APPROXIMATE)));
+        check("location area rounds to about 11 km",
+                "[loc:49.2,-57.4]".equals(Logic.formatLocation(
+                        49.182806d, -57.415366d, Logic.LOCATION_AREA)));
+        check("location append honours precision choice",
+                "here [loc:49.18,-57.42]".equals(
+                        Logic.appendLocationWithinLimit(
+                                "here", 49.182806d, -57.415366d, 200,
+                                Logic.LOCATION_APPROXIMATE))
+                && Logic.parseLocation("[loc:49.18,-57.42]") != null);
+
+        // Emoji shortcodes: wire short form, screen expanded.
+        check("shortcode expand known and alias",
+                "hi 😀 😂 ❤️ 👍 🔥 ❄️".equals(
+                        Logic.expandEmojiShortcodes(
+                                "hi :smile: :laugh: :heart: "
+                                        + ":thumbsup: :fire: :snow:"))
+                && "😂 👍 🎉".equals(Logic.expandEmojiShortcodes(
+                        ":joy: :+1: :tada:")));
+        check("shortcode unknown stays, escape literal",
+                ":unknown: stays".equals(Logic.expandEmojiShortcodes(
+                        ":unknown: stays"))
+                && "literal :smile:".equals(
+                        Logic.expandEmojiShortcodes(
+                                "literal \\:smile:")));
+        check("shortcode encode round trip",
+                "hi :smile: :heart: :rain: :warning:".equals(
+                        Logic.encodeEmojiShortcodes("hi 😀 ❤️ 🌧️ ⚠️"))
+                && ":smile: \\:heart: :unknown:".equals(
+                        Logic.encodeEmojiShortcodes(
+                                ":smile: \\:heart: :unknown:"))
+                && "meet :home: :car:".equals(
+                        Logic.encodeEmojiShortcodes(
+                                Logic.expandEmojiShortcodes(
+                                        "meet :home: :car:"))));
+        check("picker inserts shortcode within cap",
+                ":smile:".equals(Logic.shortcodeForEmoji("😀"))
+                && Logic.insertEmojiWithinLimit(
+                        nearPlain.toString(), 197, 197,
+                        Logic.shortcodeForEmoji("😀"), 200) == null
+                && "hi :smile:".equals(Logic.insertEmojiWithinLimit(
+                        "hi ", 3, 3, Logic.shortcodeForEmoji("😀"),
+                        608)));
+
         System.out.println("ALL " + passed + " UNIT CHECKS PASSED");
     }
 

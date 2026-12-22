@@ -2,6 +2,8 @@
 
 Android messaging app for Meshtastic through Home Assistant.
 
+Privacy, chat rules, admin access, and honest limits: [POLICY.md](POLICY.md) — same words in the app and on the setup web page.
+
 ## How it connects
 
 - **Home Assistant TCP proxy, automatic.** Open the app on the same Wi-Fi as Home Assistant and it finds Home Assistant by itself (saved address, mDNS, `homeassistant.local`, then a subnet scan for the Home Assistant web port) and connects to the Meshtastic TCP proxy on port 4403. No button tap needed.
@@ -26,7 +28,7 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
   in the app (MLG2) with keys from a provisioning bundle the
   admin/head gives you offline; paste the bundle in the app
   (Settings → Locked groups). That bundle is your whole
-  credential. Whole messages cap at 304 bytes and split into
+  credential. Whole messages cap at 608 bytes and split into
   parts automatically on the group's channel — the bundle carries
   the channel slot (your body's channel, assigned by the top
   admin), the app shows it as "Channel N" and sends on that slot.
@@ -42,9 +44,25 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - **Roles.** Heads and deputies run their own group on the local
   server setup page (Home Assistant login, admin/head only).
   Workers need no login at all — bundle plus mesh is everything.
-- **Location attach.** Tap 📍 in a chat or locked group to attach your current coordinates to that message. It only happens on that tap, counts toward the byte limit, and sends only when you tap Send. No permission or no fix attaches and sends nothing.
+- **Quick emoji + shortcodes.** A row of common emojis sits above every message box (public, private, locked); one tap inserts its short form (:smile:) at the cursor, big tap targets, byte counter/cap (200 plain, 608 locked/private) honoured. Typed emoji convert to shortcodes on send; received :smile: :laugh: :heart: :thumbsup: :fire: :snow: (and the rest of the set, same map in the integration) show as emoji. Unknown codes stay text; \:smile: is a literal :smile:.
+- **Location attach.** Tap 📍 in a chat or locked group, choose exact, approximate (about 1 km), or area only (about 11 km), and that rounded location attaches to that message. It only happens on that tap, counts toward the byte limit, and sends only when you tap Send. No permission or no fix attaches and sends nothing.
+- **Delete my account.** Public Access sign-in has Delete my account (confirm first): proof-gated over the mesh, account/keys/chats deleted on the network, local sign-in wiped.
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
+
+## Version 1.33
+
+Two sign-ins, mesh only. **Public Access:** make your own account
+(username + password), log in over the mesh, add people by
+username (accept/decline/block), private 1-1 chats, group chats
+you start and invite usernames to, plus Public and Emergency
+channels under that sign-in. Recovery code shown at signup sets
+a new password; login on a new phone works with username +
+password. Delete my account is in the Public Access sign-in. Locked section (small label: **Private
+organizations**) is the existing bundle groups, separate sign-in
+state. Locked/private messages cap at 608 bytes in up to 16
+parts both directions. Source only — no APK, original signing
+key is not on the build machine. Not live-proven yet.
 
 ## Version 1.32
 
@@ -65,7 +83,7 @@ a channel default to slot 1.
 
 MLG2 signed relay: the app verifies the server's Ed25519 signature
 on every relayed locked message and drops forged/unsigned relays
-with a plain notice. Long locked messages up to 304 bytes split
+with a plain notice. Long locked messages up to 608 bytes split
 into parts automatically, both ways. Server-signed emergency
 warnings show Verified on the mesh. Offline scope applied in
 full: presence check-in, server login, history fetch, contact/

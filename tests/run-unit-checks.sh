@@ -7,10 +7,11 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 SRC=app/src/main/java/com/meshmessenger/app
 javac -encoding UTF-8 -d "$OUT" "$SRC/Logic.java" "$SRC/Proto.java" "$SRC/MeshLink.java" \
-  "$SRC/NodeServerLogic.java" "$SRC/Mlg1.java" "$SRC/LockedBook.java" \
+  "$SRC/JsonMini.java" "$SRC/Mlg1.java" "$SRC/LockedBook.java" \
+  "$SRC/PublicAccess.java" \
   tests/stub/com/meshmessenger/app/Speaker.java tests/UnitChecks.java tests/SimRadioChecks.java \
-  tests/NodeServerChecks.java tests/LockedChecks.java
+  tests/LockedChecks.java tests/PublicAccessChecks.java
 java -cp "$OUT" com.meshmessenger.app.UnitChecks
 java -cp "$OUT" com.meshmessenger.app.SimRadioChecks
-java -cp "$OUT" com.meshmessenger.app.NodeServerChecks
 java -cp "$OUT" com.meshmessenger.app.LockedChecks
+java -cp "$OUT" com.meshmessenger.app.PublicAccessChecks

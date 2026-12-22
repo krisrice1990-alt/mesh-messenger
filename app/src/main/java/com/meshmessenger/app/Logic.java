@@ -18,6 +18,128 @@ public final class Logic {
         return str.getBytes(StandardCharsets.UTF_8).length;
     }
 
+    // Quick emoji row: common ones, one tap inserts at the cursor.
+    // Emoji are multi-byte UTF-8, so insertion is cap-aware: the
+    // caller passes the composer byte cap (200 plain incl. name
+    // stamp handled by caller limit, 608 locked/private).
+    public static final String[] QUICK_EMOJIS = {
+            "😀", "😂", "🙂", "😢", "😮", "👍", "👎", "❤️",
+            "🔥", "🎉", "🙏", "👋", "✅", "❌", "⚠️", "📍",
+            "🏠", "🚗", "🛷", "🐟", "🦌", "🌧️", "❄️", "☀️"};
+
+    // Emoji shortcodes: wire/history carry the short form
+    // (:smile:), screens expand it back to the emoji. Same map
+    // in the integration (emoji_shortcodes.py). Unknown codes
+    // stay text; \:smile: is a literal :smile: on screen.
+    public static final String[][] EMOJI_SHORTCODES = {
+            {"smile", "😀"}, {"laugh", "😂"}, {"slight", "🙂"},
+            {"cry", "😢"}, {"wow", "😮"}, {"thumbsup", "👍"},
+            {"thumbsdown", "👎"}, {"heart", "❤️"}, {"fire", "🔥"},
+            {"party", "🎉"}, {"pray", "🙏"}, {"wave", "👋"},
+            {"check", "✅"}, {"cross", "❌"}, {"warning", "⚠️"},
+            {"pin", "📍"}, {"home", "🏠"}, {"car", "🚗"},
+            {"sled", "🛷"}, {"fish", "🐟"}, {"deer", "🦌"},
+            {"rain", "🌧️"}, {"snow", "❄️"}, {"sun", "☀️"},
+            // Aliases people already know; encode uses canonical.
+            {"joy", "😂"}, {"+1", "👍"}, {"-1", "👎"},
+            {"tada", "🎉"}, {"snowflake", "❄️"}};
+
+    public static String emojiForShortcode(String name) {
+        if (name == null) {
+            return null;
+        }
+        String key = name.toLowerCase(Locale.ROOT);
+        for (String[] pair : EMOJI_SHORTCODES) {
+            if (pair[0].equals(key)) {
+                return pair[1];
+            }
+        }
+        return null;
+    }
+
+    public static String shortcodeForEmoji(String emoji) {
+        for (String[] pair : EMOJI_SHORTCODES) {
+            if (pair[1].equals(emoji)) {
+                return ":" + pair[0] + ":";
+            }
+        }
+        return null;
+    }
+
+    // Screen form: :smile: -> emoji, \:smile: -> literal :smile:,
+    // :unknown: stays exactly as typed.
+    public static String expandEmojiShortcodes(String text) {
+        if (text == null || text.indexOf(':') < 0) {
+            return text == null ? "" : text;
+        }
+        StringBuilder out = new StringBuilder();
+        int i = 0;
+        while (i < text.length()) {
+            if (text.charAt(i) == '\\' && i + 1 < text.length()
+                    && text.charAt(i + 1) == ':') {
+                int end = text.indexOf(':', i + 2);
+                if (end > i + 2 && emojiForShortcode(
+                        text.substring(i + 2, end)) != null) {
+                    out.append(text, i + 1, end + 1);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            if (text.charAt(i) == ':') {
+                int end = text.indexOf(':', i + 1);
+                if (end > i + 1) {
+                    String emoji = emojiForShortcode(
+                            text.substring(i + 1, end));
+                    if (emoji != null) {
+                        out.append(emoji);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+            out.append(text.charAt(i));
+            i++;
+        }
+        return out.toString();
+    }
+
+    // Wire form: known emoji -> :shortcode:. Escaped shortcodes
+    // and unknown codes pass through untouched.
+    public static String encodeEmojiShortcodes(String text) {
+        if (text == null || text.isEmpty()) {
+            return text == null ? "" : text;
+        }
+        String out = text;
+        // Longest emoji first so ❤️/🌧️/⚠️ win over their base.
+        String[][] sorted = EMOJI_SHORTCODES.clone();
+        java.util.Arrays.sort(sorted,
+                (a, b) -> b[1].length() - a[1].length());
+        java.util.Set<String> done = new java.util.HashSet<>();
+        for (String[] pair : sorted) {
+            if (done.add(pair[1])) {
+                out = out.replace(pair[1], ":" + pair[0] + ":");
+            }
+        }
+        return out;
+    }
+
+    // Text with emoji inserted replacing [start,end), or null when
+    // the result would pass maxBytes (UTF-8). Null = insert
+    // nothing, say so plainly; never silently truncate.
+    public static String insertEmojiWithinLimit(String text, int start,
+                                                int end, String emoji,
+                                                int maxBytes) {
+        if (emoji == null || emoji.isEmpty() || maxBytes <= 0) {
+            return null;
+        }
+        String base = text == null ? "" : text;
+        int from = Math.max(0, Math.min(start, base.length()));
+        int to = Math.max(from, Math.min(end, base.length()));
+        String joined = base.substring(0, from) + emoji
+                + base.substring(to);
+        return utf8Bytes(joined) <= maxBytes ? joined : null;
+    }
+
     public static String stampedText(String str, String str2) {
         String strTrim = str2 == null ? "" : str2.trim();
         if (str == null || str.trim().isEmpty()) {
@@ -1003,11 +1125,33 @@ public final class Logic {
     // Compact plain coordinates inside the message text itself,
     // so they travel in locked and plain messages alike and count
     // toward the byte limit. Format: [loc:49.123456,-57.123456]
+    // Precision the user picks when attaching: exact (6 decimals,
+    // metres), approximate (2 decimals, about 1 km), area
+    // (1 decimal, about 11 km). Rounding happens before sending,
+    // so a coarse choice never leaks the exact fix.
+    public static final int LOCATION_EXACT = 6;
+    public static final int LOCATION_APPROXIMATE = 2;
+    public static final int LOCATION_AREA = 1;
+
     public static String formatLocation(double lat, double lon) {
+        return formatLocation(lat, lon, LOCATION_EXACT);
+    }
+
+    public static String formatLocation(double lat, double lon,
+                                        int decimals) {
         if (!validPosition(lat, lon)) {
             return "";
         }
-        return String.format(Locale.US, "[loc:%.6f,%.6f]", lat, lon);
+        int places = decimals == LOCATION_APPROXIMATE
+                || decimals == LOCATION_AREA ? decimals : LOCATION_EXACT;
+        double scale = Math.pow(10.0d, places);
+        double roundedLat = Math.round(lat * scale) / scale;
+        double roundedLon = Math.round(lon * scale) / scale;
+        if (!validPosition(roundedLat, roundedLon)) {
+            return "";
+        }
+        String fmt = "[loc:%." + places + "f,%." + places + "f]";
+        return String.format(Locale.US, fmt, roundedLat, roundedLon);
     }
 
     // First [loc:lat,lon] in the text, or null. Invalid or
@@ -1051,7 +1195,15 @@ public final class Logic {
     public static String appendLocationWithinLimit(String text, double lat,
                                                    double lon,
                                                    int maxBytes) {
-        String loc = formatLocation(lat, lon);
+        return appendLocationWithinLimit(text, lat, lon, maxBytes,
+                LOCATION_EXACT);
+    }
+
+    public static String appendLocationWithinLimit(String text, double lat,
+                                                   double lon,
+                                                   int maxBytes,
+                                                   int decimals) {
+        String loc = formatLocation(lat, lon, decimals);
         if (loc.isEmpty() || maxBytes <= 0) {
             return null;
         }

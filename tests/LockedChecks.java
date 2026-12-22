@@ -131,14 +131,14 @@ public final class LockedChecks {
         check("unsigned emergency fails",
                 !Mlg1.verifyEmergency("Bridge closed", serverPub));
 
-        // Limits: 304 whole, parts split, over refused.
-        check("304-byte message splits uplink", Mlg1.sealUplinkParts(
+        // Limits: 608 whole, parts split, over refused.
+        check("608-byte message splits uplink", Mlg1.sealUplinkParts(
                 groupKey, memberSecret, tag, 7, 2, 1, 1,
-                repeat("x", 304)).size() == 3);
-        check("305-byte message refused", !sealOk(groupKey,
-                memberSecret, tag, repeat("x", 305)));
+                repeat("x", 608)).size() == 6);
+        check("609-byte message refused", !sealOk(groupKey,
+                memberSecret, tag, repeat("x", 609)));
         check("multibyte counted as bytes", !sealOk(groupKey,
-                memberSecret, tag, repeat("é", 153))); // 306 bytes
+                memberSecret, tag, repeat("é", 305))); // 610 bytes
 
         // Bundle: mlg2 + server public key required.
         String[] error = {""};
@@ -189,6 +189,12 @@ public final class LockedChecks {
                 pending.size() == 3
                 && group.nextCounter == 4
                 && group.messages.size() == 1);
+        LockedBook emojiBook = new LockedBook();
+        LockedBook.Group emojiGroup = emojiBook.importBundle(slotBundle);
+        emojiBook.sealOutgoing(emojiGroup, "hi 😀 :heart:", 1700000101L);
+        check("locked outgoing wire form is shortcode",
+                emojiGroup.messages.get(0).text.equals(
+                        "hi :smile: :heart:"));
         String saved = book.serialize();
         LockedBook restored = LockedBook.deserialize(saved);
         check("pending parts carry group channel slot",

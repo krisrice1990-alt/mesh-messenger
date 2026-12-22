@@ -100,6 +100,13 @@ public final class LockedStore {
     // locked book changed (filed / key updated / notice), so the
     // caller can refresh the screen and notify.
     public synchronized boolean onEnvelope(String text) {
+        if (text != null && text.startsWith(PublicAccess.PREFIX)) {
+            boolean changed = PublicAccess.onFrame(this.book, text);
+            if (changed) {
+                save();
+            }
+            return changed;
+        }
         LockedBook.Incoming result = this.book.onEnvelope(
                 text, System.currentTimeMillis() / 1000L);
         if (result == LockedBook.Incoming.FILED

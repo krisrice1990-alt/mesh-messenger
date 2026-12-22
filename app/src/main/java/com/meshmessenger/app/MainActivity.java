@@ -1,6 +1,7 @@
 package com.meshmessenger.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -26,6 +27,7 @@ import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -75,6 +77,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     // attach button, into the composer that tap belonged to.
     private EditText pendingLocationComposer;
     private int pendingLocationLimit = 0;
+    private int pendingLocationDecimals = Logic.LOCATION_EXACT;
     private boolean locationFetchRunning = false;
     private static final int BG = Color.rgb(9, 13, 18);
     private static final int SURFACE = Color.rgb(17, 25, 34);
@@ -1605,8 +1608,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                                     String searchExtra) {
         Engine.Msg last = lastMessageFor(conversation);
         String previewText = last == null ? ""
-                : Logic.isEmergencyConversation(conversation)
-                        ? Logic.emergencyDisplayText(last.text) : last.text;
+                : Logic.expandEmojiShortcodes(
+                        Logic.isEmergencyConversation(conversation)
+                        ? Logic.emergencyDisplayText(last.text)
+                        : last.text);
         String preview = last == null ? fallback
                 : Logic.conversationPreview(last.fromName, previewText,
                         last.outgoing, fallback);
@@ -1821,8 +1826,9 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 }
                 String preview = locked.messages.isEmpty()
                         ? "Locked group — no messages yet"
-                        : locked.messages.get(
-                                locked.messages.size() - 1).text;
+                        : Logic.expandEmojiShortcodes(
+                                locked.messages.get(
+                                locked.messages.size() - 1).text);
                 LinearLayout row = new LinearLayout(this);
                 row.setOrientation(0);
                 row.setGravity(16);
@@ -2032,6 +2038,13 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
         });
         linearLayout2.addView(this.sendButton);
+        linearLayoutRootLayout.addView(emojiRow(this.composer,
+                new java.util.function.IntSupplier() {
+                    @Override public int getAsInt() {
+                        return MainActivity.this
+                                .plainComposerTextLimit();
+                    }
+                }));
         linearLayoutRootLayout.addView(linearLayout2);
         this.composer.addTextChangedListener(new TextWatcher() { // from class: com.meshmessenger.app.MainActivity.26
             @Override // android.text.TextWatcher
@@ -2063,7 +2076,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     }
 
     public void lambda$showChat$25(View view) throws JSONException {
-        String strTrim = this.composer.getText().toString().trim();
+        // Wire form is the shortcode (:smile:); typed emoji are
+        // converted here and the cap is checked on the wire form.
+        String strTrim = Logic.encodeEmojiShortcodes(
+                this.composer.getText().toString().trim());
         if (strTrim.isEmpty()) {
             return;
         }
@@ -2397,8 +2413,9 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             linearLayout2.addView(meta);
             linearLayout.addView(linearLayout2);
             TextView textViewLabel3 = MainActivity.this.label(
-                    emergencyMsg ? Logic.emergencyDisplayText(msg.text)
-                            : msg.text, 16, MainActivity.TEXT, false);
+                    Logic.expandEmojiShortcodes(emergencyMsg
+                            ? Logic.emergencyDisplayText(msg.text)
+                            : msg.text), 16, MainActivity.TEXT, false);
             textViewLabel3.setBackground(MainActivity.this.bubbleBg(msg.outgoing));
             textViewLabel3.setPadding(MainActivity.this.dp(15), MainActivity.this.dp(10), MainActivity.this.dp(15), MainActivity.this.dp(10));
             textViewLabel3.setLineSpacing(0.0f, 1.15f);
@@ -2598,8 +2615,21 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         LockedStore store = LockedStore.get(this);
         synchronized (store) {
             LockedBook book = store.book();
-            if (book.pending.isEmpty()
-                    || !this.direct.latchedConnected()) {
+            if (!this.direct.latchedConnected()) {
+                return;
+            }
+            if (!book.publicPendingFrames.isEmpty()) {
+                java.util.List<String> frames =
+                        new java.util.ArrayList<>(
+                                book.publicPendingFrames);
+                book.publicPendingFrames.clear();
+                for (String frame : frames) {
+                    this.direct.sendLockedEnvelope(
+                            frame, book.publicTransportSlot);
+                }
+                store.save();
+            }
+            if (book.pending.isEmpty()) {
                 return;
             }
             boolean changed = false;
@@ -2634,21 +2664,51 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 "android.permission.ACCESS_FINE_LOCATION") == 0;
     }
 
-    private void attachLocationTapped(EditText composer, int maxTextBytes) {
+    private void attachLocationTapped(final EditText composer,
+                                      final int maxTextBytes) {
         if (composer == null) {
             return;
         }
-        this.pendingLocationComposer = composer;
-        this.pendingLocationLimit = maxTextBytes;
-        String action = Logic.locationAttachAction(
-                hasLocationPermission(), true);
-        if ("request-permission".equals(action)) {
-            requestPermissions(new String[]{
-                    "android.permission.ACCESS_FINE_LOCATION",
-                    "android.permission.ACCESS_COARSE_LOCATION"}, 41);
-            return;
-        }
-        fetchLocationForPending();
+        // User chooses how exact it is before anything is fetched
+        // or attached. Coarse choices are rounded before sending.
+        new AlertDialog.Builder(this)
+                .setTitle("Attach location")
+                .setItems(new String[]{
+                        "Exact location",
+                        "Approximate (about 1 km)",
+                        "Area only (about 11 km)"},
+                        new android.content.DialogInterface
+                                .OnClickListener() {
+                            @Override public void onClick(
+                                    android.content.DialogInterface d,
+                                    int which) {
+                                MainActivity.this
+                                        .pendingLocationDecimals =
+                                        which == 1
+                                                ? Logic.LOCATION_APPROXIMATE
+                                                : which == 2
+                                                ? Logic.LOCATION_AREA
+                                                : Logic.LOCATION_EXACT;
+                                MainActivity.this
+                                        .pendingLocationComposer = composer;
+                                MainActivity.this.pendingLocationLimit =
+                                        maxTextBytes;
+                                String action = Logic
+                                        .locationAttachAction(
+                                                hasLocationPermission(),
+                                                true);
+                                if ("request-permission".equals(action)) {
+                                    requestPermissions(new String[]{
+                                            "android.permission.ACCESS_FINE_LOCATION",
+                                            "android.permission.ACCESS_COARSE_LOCATION"},
+                                            41);
+                                    return;
+                                }
+                                fetchLocationForPending();
+                            }
+                        })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void fetchLocationForPending() {
@@ -2820,7 +2880,8 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
         String joined = Logic.appendLocationWithinLimit(
                 composer.getText().toString(), location.getLatitude(),
-                location.getLongitude(), limit);
+                location.getLongitude(), limit,
+                this.pendingLocationDecimals);
         if (joined == null) {
             Toast.makeText(this, "That message plus location is too long "
                     + "(max " + limit + " bytes), so location was not "
@@ -2830,15 +2891,84 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
         composer.setText(joined);
         composer.setSelection(joined.length());
-        Toast.makeText(this, (hasPreciseLocationPermission()
-                ? "Location attached to your message."
-                : "Approximate location attached to your message.")
+        Toast.makeText(this, (this.pendingLocationDecimals
+                == Logic.LOCATION_AREA
+                ? "Area location attached to your message."
+                : this.pendingLocationDecimals
+                == Logic.LOCATION_APPROXIMATE
+                || !hasPreciseLocationPermission()
+                ? "Approximate location attached to your message."
+                : "Exact location attached to your message.")
                 + " It sends only when you tap Send.", 1).show();
     }
 
     private void locationAttachFailed(String message) {
         this.pendingLocationComposer = null;
         Toast.makeText(this, message, 1).show();
+    }
+
+    // Quick emoji row: big tap targets, tap inserts at the
+    // cursor. Works in every composer (public plain cap via the
+    // caller's limit, private/locked 608). Over the cap: nothing
+    // inserted, said plainly; the byte counter updates itself.
+    private HorizontalScrollView emojiRow(
+            final EditText composer,
+            final java.util.function.IntSupplier limitBytes) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(0);
+        row.setPadding(dp(8), dp(4), dp(8), dp(4));
+        row.setBackgroundColor(SURFACE);
+        for (final String emoji : Logic.QUICK_EMOJIS) {
+            Button button = plainButton(emoji);
+            button.setContentDescription("Insert emoji " + emoji);
+            button.setTextSize(24.0f);
+            button.setMinHeight(dp(56));
+            button.setMinWidth(dp(56));
+            button.setPadding(dp(4), dp(4), dp(4), dp(4));
+            LinearLayout.LayoutParams params =
+                    new LinearLayout.LayoutParams(-2, -2);
+            params.rightMargin = dp(4);
+            button.setLayoutParams(params);
+            button.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    int start = composer.getSelectionStart();
+                    int end = composer.getSelectionEnd();
+                    if (start < 0) {
+                        start = composer.getText().length();
+                    }
+                    if (end < start) {
+                        end = start;
+                    }
+                    // Picker inserts the short form (:smile:) —
+                    // that is what travels on the wire, so the
+                    // byte counter shows the true sent size.
+                    String insert = Logic.shortcodeForEmoji(emoji);
+                    if (insert == null) {
+                        insert = emoji;
+                    }
+                    String joined = Logic.insertEmojiWithinLimit(
+                            composer.getText().toString(), start, end,
+                            insert, limitBytes.getAsInt());
+                    if (joined == null) {
+                        Toast.makeText(MainActivity.this,
+                                "No room for that emoji — message is "
+                                        + "at the size limit.",
+                                Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    composer.setText(joined);
+                    composer.setSelection(
+                            Math.min(start + insert.length(),
+                                    joined.length()));
+                    composer.requestFocus();
+                }
+            });
+            row.addView(button);
+        }
+        HorizontalScrollView scroll = new HorizontalScrollView(this);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.addView(row);
+        return scroll;
     }
 
     private Button locationAttachButton(final EditText composer,
@@ -2874,14 +3004,448 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         }
     }
 
-    // Locked groups: bundle import + mesh only.  No login, no
-    // server, no history fetch -- this app and the integration
-    // connect over the Meshtastic mesh only, never the internet.
+
+    // Policy: same words as POLICY.md and the setup web page.
+    private void showPolicy() {
+        TextView text = label(PublicAccess.POLICY_TEXT, 15, TEXT, false);
+        text.setPadding(dp(20), dp(12), dp(20), dp(12));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        new AlertDialog.Builder(this)
+                .setTitle("Policy")
+                .setView(scroll)
+                .setPositiveButton("Close", null)
+                .show();
+    }
+
+    // Public Access: everybody makes their own account and logs in
+    // over the mesh.  Private/group chats ride the locked relay;
+    // public + emergency channels are under this sign-in.
+    private LinearLayout publicAccessCard(final LockedBook book,
+                                          final LockedStore store) {
+        LinearLayout card = card();
+        card.addView(sectionTitle("Public Access"));
+        final TextView status = label(book.publicStatus, 14, TEXT, false);
+        status.setPadding(0, dp(4), 0, dp(10));
+        boolean loggedIn = !book.publicUsername.isEmpty()
+                && book.accountSecret != null;
+        if (!loggedIn) {
+            card.addView(label("Make your own account, or log in. "
+                    + "Tell people your username and they can add you.",
+                    14, MUTED, false));
+            final EditText username = field("Username", "", false);
+            username.setContentDescription("Public Access username");
+            card.addView(username);
+            final EditText password = field("Password", "", true);
+            password.setContentDescription("Public Access password");
+            card.addView(password);
+            Button connect = plainButton("Connect to network");
+            connect.setMinHeight(dp(56));
+            connect.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    synchronized (store) {
+                        PublicAccess.queueHello(book);
+                        store.save();
+                    }
+                    flushLockedPending();
+                    status.setText("Connecting over the mesh…");
+                }
+            });
+            card.addView(connect);
+            final CheckBox agree = new CheckBox(this);
+            agree.setText("I read and agree to the policy");
+            agree.setTextColor(TEXT);
+            agree.setTextSize(16.0f);
+            agree.setMinHeight(dp(56));
+            card.addView(agree);
+            Button readPolicy = plainButton("Read the policy");
+            readPolicy.setMinHeight(dp(56));
+            readPolicy.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    showPolicy();
+                }
+            });
+            card.addView(readPolicy);
+            Button create = primaryButton("Create account");
+            create.setMinHeight(dp(64));
+            create.setTextSize(18.0f);
+            create.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    String name = username.getText().toString().trim();
+                    String pass = password.getText().toString();
+                    String agreeProblem =
+                            PublicAccess.signupAgreeProblem(
+                                    agree.isChecked());
+                    if (agreeProblem != null) {
+                        status.setText(agreeProblem);
+                        return;
+                    }
+                    String problem = PublicAccess.usernameProblem(name);
+                    if (problem != null) {
+                        status.setText(problem);
+                        return;
+                    }
+                    if (pass.length() < 6) {
+                        status.setText("Password needs 6+ characters.");
+                        return;
+                    }
+                    byte[] salt = PublicAccess.randomBytes(16);
+                    byte[] secret = PublicAccess.randomBytes(32);
+                    String recovery = PublicAccess.newRecoveryCode();
+                    String payload = "{\"op\":\"signup\",\"username\":\""
+                            + JsonMini.jsonEscape(name)
+                            + "\",\"salt\":\"" + b64(salt)
+                            + "\",\"verifier\":\""
+                            + b64(PublicAccess.verifier(pass, salt))
+                            + "\",\"account_secret\":\"" + b64(secret)
+                            + "\",\"recovery_hash\":\""
+                            + PublicAccess.recoveryHash(recovery) + "\"}";
+                    String error;
+                    synchronized (store) {
+                        book.publicUsername = name;
+                        book.accountSecret = secret;
+                        error = PublicAccess.queueSealed(
+                                book, "signup", payload);
+                        store.save();
+                    }
+                    if (error != null) {
+                        status.setText(error);
+                        return;
+                    }
+                    flushLockedPending();
+                    status.setText("Creating account over the mesh. "
+                            + "Write down your recovery code: " + recovery);
+                }
+            });
+            card.addView(create);
+            Button login = plainButton("Log in");
+            login.setMinHeight(dp(64));
+            login.setTextSize(18.0f);
+            login.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    final String name = username.getText().toString().trim();
+                    final String pass = password.getText().toString();
+                    // Two steps over the mesh: salt first, then the
+                    // verifier.  The salt reply is handled by
+                    // re-tapping Log in after Connect if needed; the
+                    // common path stores the salt from signup.
+                    status.setText("Logging in over the mesh…");
+                    new Thread(new Runnable() {
+                        @Override public void run() {
+                            String error;
+                            synchronized (store) {
+                                error = PublicAccess.queueSealed(book,
+                                        "login_salt",
+                                        "{\"op\":\"login_salt\","
+                                        + "\"username\":\""
+                                        + JsonMini.jsonEscape(name)
+                                        + "\"}");
+                                book.publicPendingNonce = name + "\n" + pass;
+                                store.save();
+                            }
+                            if (error == null) {
+                                flushLockedPending();
+                            }
+                        }
+                    }).start();
+                }
+            });
+            card.addView(login);
+            final EditText recoveryField = field(
+                    "Recovery code (only if login was reset)", "", false);
+            card.addView(recoveryField);
+            Button recover = plainButton("Set new password with recovery code");
+            recover.setMinHeight(dp(56));
+            recover.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    String name = username.getText().toString().trim();
+                    String pass = password.getText().toString();
+                    if (pass.length() < 6) {
+                        status.setText("Type a new password (6+).");
+                        return;
+                    }
+                    byte[] salt = PublicAccess.randomBytes(16);
+                    String payload = "{\"op\":\"recover\",\"username\":\""
+                            + JsonMini.jsonEscape(name)
+                            + "\",\"recovery_code\":\""
+                            + JsonMini.jsonEscape(
+                                    recoveryField.getText().toString())
+                            + "\",\"salt\":\"" + b64(salt)
+                            + "\",\"verifier\":\""
+                            + b64(PublicAccess.verifier(pass, salt))
+                            + "\"}";
+                    String error;
+                    synchronized (store) {
+                        error = PublicAccess.queueSealed(
+                                book, "recover", payload);
+                        store.save();
+                    }
+                    status.setText(error != null ? error
+                            : "Recovering over the mesh…");
+                    if (error == null) {
+                        flushLockedPending();
+                    }
+                }
+            });
+            card.addView(recover);
+        } else {
+            card.addView(label("Logged in as " + book.publicUsername,
+                    16, TEXT, true));
+            card.addView(label("Admin can join a chat only with a "
+                    + "reason you will see.", 14, MUTED, false));
+            Button sync = plainButton("Sync chats");
+            sync.setMinHeight(dp(56));
+            sync.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    queuePublicOp(book, store, "sync", "", status);
+                }
+            });
+            card.addView(sync);
+            card.addView(sectionTitle("Private"));
+            boolean anyPrivate = false;
+            for (final LockedBook.Group group : book.groups.values()) {
+                if (!"public_private".equals(group.kind)) {
+                    continue;
+                }
+                anyPrivate = true;
+                card.addView(publicChatButton(group));
+            }
+            if (!anyPrivate) {
+                card.addView(label("No private chats yet. Add someone "
+                        + "by username below.", 14, MUTED, false));
+            }
+            card.addView(sectionTitle("Groups"));
+            boolean anyGroup = false;
+            for (final LockedBook.Group group : book.groups.values()) {
+                if (!"public_group".equals(group.kind)) {
+                    continue;
+                }
+                anyGroup = true;
+                card.addView(publicChatButton(group));
+            }
+            if (!anyGroup) {
+                card.addView(label("No group chats yet.", 14, MUTED, false));
+            }
+            for (final String invite : book.publicInvites) {
+                final String[] parts = invite.split("\t", -1);
+                if (parts.length < 3) {
+                    continue;
+                }
+                card.addView(label(parts[2] + " invited you to "
+                        + parts[1], 14, TEXT, false));
+                Button acceptInvite = primaryButton("Join " + parts[1]);
+                acceptInvite.setMinHeight(dp(56));
+                acceptInvite.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        queuePublicOp(book, store, "accept_invite",
+                                "\"group_tag\":\"" + parts[0] + "\"",
+                                status);
+                    }
+                });
+                card.addView(acceptInvite);
+                Button declineInvite = plainButton("Decline invite");
+                declineInvite.setMinHeight(dp(56));
+                declineInvite.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        queuePublicOp(book, store, "decline_invite",
+                                "\"group_tag\":\"" + parts[0] + "\"",
+                                status);
+                    }
+                });
+                card.addView(declineInvite);
+            }
+            card.addView(sectionTitle("Public"));
+            Button publicButton = plainButton("Public channel — everybody");
+            publicButton.setMinHeight(dp(56));
+            publicButton.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    goChatGuarded();
+                }
+            });
+            card.addView(publicButton);
+            card.addView(sectionTitle("Emergency"));
+            Button emergencyButton = plainButton("Emergency channel");
+            emergencyButton.setMinHeight(dp(56));
+            emergencyButton.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    goChatGuarded();
+                }
+            });
+            card.addView(emergencyButton);
+            card.addView(sectionTitle("Add by username"));
+            for (final String requester : book.publicRequestsIn) {
+                card.addView(label(requester + " wants to add you",
+                        14, TEXT, false));
+                Button accept = primaryButton("Accept " + requester);
+                accept.setMinHeight(dp(56));
+                accept.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        queuePublicOp(book, store, "accept",
+                                "\"target\":\""
+                                        + JsonMini.jsonEscape(requester)
+                                        + "\"", status);
+                    }
+                });
+                card.addView(accept);
+                Button decline = plainButton("Decline");
+                decline.setMinHeight(dp(56));
+                decline.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        queuePublicOp(book, store, "decline",
+                                "\"target\":\""
+                                        + JsonMini.jsonEscape(requester)
+                                        + "\"", status);
+                    }
+                });
+                card.addView(decline);
+                Button block = plainButton("Block " + requester);
+                block.setMinHeight(dp(56));
+                block.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View view) {
+                        queuePublicOp(book, store, "block",
+                                "\"target\":\""
+                                        + JsonMini.jsonEscape(requester)
+                                        + "\"", status);
+                    }
+                });
+                card.addView(block);
+            }
+            final EditText addField = field("Their username", "", false);
+            card.addView(addField);
+            Button add = primaryButton("Add by username");
+            add.setMinHeight(dp(64));
+            add.setTextSize(18.0f);
+            add.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    queuePublicOp(book, store, "add",
+                            "\"target\":\"" + JsonMini.jsonEscape(
+                                    addField.getText().toString().trim())
+                                    + "\"", status);
+                }
+            });
+            card.addView(add);
+            final EditText groupName = field("New group name", "", false);
+            card.addView(groupName);
+            final EditText inviteNames = field(
+                    "Invite usernames, comma-separated", "", false);
+            card.addView(inviteNames);
+            Button createGroup = plainButton("Start group chat");
+            createGroup.setMinHeight(dp(64));
+            createGroup.setTextSize(18.0f);
+            createGroup.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    StringBuilder invites = new StringBuilder();
+                    for (String name : inviteNames.getText().toString()
+                            .split(",")) {
+                        String clean = name.trim();
+                        if (!clean.isEmpty()) {
+                            if (invites.length() > 0) {
+                                invites.append(',');
+                            }
+                            invites.append('"')
+                                    .append(JsonMini.jsonEscape(clean))
+                                    .append('"');
+                        }
+                    }
+                    queuePublicOp(book, store, "create_group",
+                            "\"name\":\"" + JsonMini.jsonEscape(
+                                    groupName.getText().toString().trim())
+                                    + "\",\"invite\":[" + invites + "]",
+                            status);
+                }
+            });
+            card.addView(createGroup);
+            Button logout = plainButton("Log out of Public Access");
+            logout.setMinHeight(dp(56));
+            logout.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    synchronized (store) {
+                        book.publicUsername = "";
+                        book.accountSecret = null;
+                        store.save();
+                    }
+                    showLockedGroups();
+                }
+            });
+            card.addView(logout);
+            Button deleteAccount = plainButton("Delete my account");
+            deleteAccount.setTextColor(DANGER);
+            deleteAccount.setMinHeight(dp(56));
+            deleteAccount.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("Delete my account?")
+                            .setMessage("Your Public Access account, "
+                                    + "its keys, and your private/group "
+                                    + "chats on the network are deleted "
+                                    + "for good. Messages other people "
+                                    + "already received stay on their "
+                                    + "phones. This cannot be undone.")
+                            .setPositiveButton("Delete account",
+                                    new android.content.DialogInterface
+                                            .OnClickListener() {
+                                        @Override public void onClick(
+                                                android.content
+                                                        .DialogInterface d,
+                                                int which) {
+                                            queuePublicOp(book, store,
+                                                    "delete_account", "",
+                                                    status);
+                                        }
+                                    })
+                            .setNegativeButton("Cancel", null)
+                            .show();
+                }
+            });
+            card.addView(deleteAccount);
+        }
+        card.addView(status);
+        return card;
+    }
+
+    private Button publicChatButton(final LockedBook.Group group) {
+        Button button = group.tagHex.equals(this.selectedLockedTag)
+                ? primaryButton("🔒 " + group.name)
+                : plainButton("🔒 " + group.name);
+        button.setMinHeight(dp(56));
+        LinearLayout.LayoutParams params =
+                new LinearLayout.LayoutParams(-1, -2);
+        params.topMargin = dp(8);
+        button.setLayoutParams(params);
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                MainActivity.this.selectedLockedTag = group.tagHex;
+                MainActivity.this.showLockedGroups();
+            }
+        });
+        return button;
+    }
+
+    private void queuePublicOp(LockedBook book, LockedStore store,
+                               String op, String extra, TextView status) {
+        String error;
+        synchronized (store) {
+            error = PublicAccess.queueAuthed(book, op, extra);
+            store.save();
+        }
+        status.setText(error != null ? error : "Sending over the mesh…");
+        if (error == null) {
+            flushLockedPending();
+        }
+    }
+
+    private static String b64(byte[] data) {
+        return java.util.Base64.getEncoder().encodeToString(data);
+    }
+
+    // Two sections, mesh only: Public Access above, locked groups
+    // below.  This app and the integration connect over the
+    // Meshtastic mesh only, never the internet.
     private void showLockedGroups() {
         this.screen = "locked";
         LinearLayout root = rootLayout();
-        root.addView(screenHeader("Locked groups",
-                "Meshtastic mesh only — no login, no internet"));
+        root.addView(screenHeader("Public Access",
+                "Meshtastic mesh only — no internet"));
         ScrollView scroll = new ScrollView(this);
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(1);
@@ -2897,8 +3461,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         this.lockedSeenCount = lockedMessageCount();
         final LockedStore lockedStore = LockedStore.get(this);
         final LockedBook book = lockedStore.book();
+        layout.addView(publicAccessCard(book, lockedStore));
         LinearLayout lockedCard = card();
-        lockedCard.addView(sectionTitle("Locked groups on this phone"));
+        lockedCard.addView(sectionTitle("Locked groups"));
+        lockedCard.addView(label("Private organizations", 13, MUTED, false));
         TextView lockedNote = label("Only your own locked groups show "
                 + "here. Each one needs its provisioning bundle from "
                 + "the admin — paste it below. Keys stay locked on "
@@ -2948,12 +3514,16 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         });
         lockedCard.addView(importButton);
         lockedCard.addView(lockedStatus);
-        if (book.groups.isEmpty()) {
+        if (book.groups.values().stream()
+                .noneMatch(g -> !g.kind.startsWith("public_"))) {
             lockedCard.addView(label("No locked groups on this phone yet. "
                     + "Paste a provisioning bundle above to add one.",
                     14, MUTED, false));
         }
         for (final LockedBook.Group group : book.groups.values()) {
+            if (group.kind.startsWith("public_")) {
+                continue;
+            }
             Button groupButton = group.tagHex.equals(this.selectedLockedTag)
                     ? primaryButton("🔒 " + group.name
                             + " — " + Logic.channelLabel(group.channelSlot))
@@ -2994,7 +3564,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                 TextView row = label(book.senderLabel(selected, m)
                         + "  ·  " + fmt.format(new Date(m.ts * 1000L))
                         + (m.status.isEmpty() ? "" : "  ·  " + m.status)
-                        + "\n" + m.text
+                        + "\n" + Logic.expandEmojiShortcodes(m.text)
                         + (lockedLoc == null ? ""
                                 : "\n📍 " + Logic.locationLabel(
                                         lockedLoc[0], lockedLoc[1])
@@ -3046,6 +3616,12 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             byteCount.setText(Logic.utf8Bytes(this.lockedComposerDraft)
                     + " / " + Mlg1.MAX_MESSAGE_BYTES + " bytes");
             lockedCard.addView(composer);
+            lockedCard.addView(emojiRow(composer,
+                    new java.util.function.IntSupplier() {
+                        @Override public int getAsInt() {
+                            return Mlg1.MAX_MESSAGE_BYTES;
+                        }
+                    }));
             lockedCard.addView(locationAttachButton(composer,
                     Mlg1.MAX_MESSAGE_BYTES,
                     "Attach my location to this locked message"));
@@ -3252,7 +3828,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.32\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Locked groups work over the Meshtastic mesh only, with an offline provisioning bundle. No login, no internet.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.33\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. Public Access accounts and locked groups work over the Meshtastic mesh only. No internet.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);
@@ -3269,6 +3845,17 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
             }
         });
         linearLayoutCard4.addView(diagButton);
+        Button policyButton = plainButton("Read the policy");
+        LinearLayout.LayoutParams policyParams =
+                new LinearLayout.LayoutParams(-1, -2);
+        policyParams.topMargin = dp(8);
+        policyButton.setLayoutParams(policyParams);
+        policyButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View view) {
+                showPolicy();
+            }
+        });
+        linearLayoutCard4.addView(policyButton);
         linearLayout.addView(linearLayoutCard4);
         setShellContent(linearLayoutRootLayout, "settings");
     }
