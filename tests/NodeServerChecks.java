@@ -272,6 +272,58 @@ public final class NodeServerChecks {
                 && "pending".equals(requests.get(0).status)
                 && "u2".equals(requests.get(0).toUserId)
                 && "aaaa1111".equals(requests.get(1).groupTag));
+        // Old server payload (above): new fields absent, old
+        // behaviour from own user id, buttons kept when unknown.
+        check("old private requests payload still parses, fields empty",
+                requests.get(0).direction.isEmpty()
+                && requests.get(0).displayName.isEmpty()
+                && requests.get(0).username.isEmpty()
+                && requests.get(0).otherName().isEmpty());
+        check("old payload direction from own user id",
+                requests.get(0).isIncoming("u2")
+                && requests.get(0).isOutgoing("u1")
+                && !requests.get(0).isIncoming("")
+                && !requests.get(0).isOutgoing(""));
+        check("old payload accept only incoming pending, unknown kept",
+                requests.get(0).canRespond("u2")
+                && !requests.get(0).canRespond("u1")
+                && requests.get(0).canRespond("")
+                && !requests.get(1).canRespond("u1"));
+        // New server payload: direction + other party's name.
+        String namedJson = "{\"success\":true,\"result\":{\"requests\":["
+                + "{\"id\":\"r3\",\"from_user_id\":\"u1\","
+                + "\"to_user_id\":\"u2\",\"status\":\"pending\","
+                + "\"created_at\":1700000200,\"group_tag\":\"\","
+                + "\"direction\":\"incoming\","
+                + "\"display_name\":\"Sam Trail\","
+                + "\"username\":\"sam\"},"
+                + "{\"id\":\"r4\",\"from_user_id\":\"u2\","
+                + "\"to_user_id\":\"u3\",\"status\":\"pending\","
+                + "\"created_at\":1700000300,\"group_tag\":\"\","
+                + "\"direction\":\"outgoing\","
+                + "\"display_name\":\"jo\",\"username\":\"jo\"}]}}";
+        List<NodeServerLogic.PrivateRequest> named =
+                NodeServerLogic.parsePrivateRequests(namedJson);
+        check("private requests direction and name parsed",
+                named.size() == 2
+                && "incoming".equals(named.get(0).direction)
+                && "Sam Trail".equals(named.get(0).otherName())
+                && "sam".equals(named.get(0).username)
+                && "outgoing".equals(named.get(1).direction)
+                && "jo".equals(named.get(1).otherName()));
+        check("server direction used when own user id empty",
+                named.get(0).isIncoming("")
+                && !named.get(0).isOutgoing("")
+                && named.get(1).isOutgoing("")
+                && !named.get(1).isIncoming(""));
+        check("accept only on incoming pending with direction",
+                named.get(0).canRespond("")
+                && !named.get(1).canRespond(""));
+        NodeServerLogic.PrivateRequest nameless =
+                new NodeServerLogic.PrivateRequest();
+        nameless.username = "onlyname";
+        check("other name falls back to username",
+                "onlyname".equals(nameless.otherName()));
         check("me user id parsed, null account empty",
                 "u2".equals(NodeServerLogic.parseMeUserId(
                         "{\"success\":true,\"result\":{\"is_admin\":false,"

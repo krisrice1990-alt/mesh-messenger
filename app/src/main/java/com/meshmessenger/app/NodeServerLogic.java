@@ -633,10 +633,63 @@ public final class NodeServerLogic {
         public String status = "";
         public long createdAt;
         public String groupTag = "";
+        // Added by integration v0.3.1; empty from older servers.
+        // direction is "incoming" / "outgoing" for the signed-in
+        // user; displayName/username name the other party.
+        public String direction = "";
+        public String displayName = "";
+        public String username = "";
+
+        public String otherName() {
+            return !displayName.isEmpty() ? displayName : username;
+        }
+
+        public boolean isIncoming(String ownUserId) {
+            if ("incoming".equals(direction)) {
+                return true;
+            }
+            if ("outgoing".equals(direction)) {
+                return false;
+            }
+            return ownUserId != null && !ownUserId.isEmpty()
+                    && ownUserId.equals(toUserId);
+        }
+
+        public boolean isOutgoing(String ownUserId) {
+            if ("outgoing".equals(direction)) {
+                return true;
+            }
+            if ("incoming".equals(direction)) {
+                return false;
+            }
+            return ownUserId != null && !ownUserId.isEmpty()
+                    && ownUserId.equals(fromUserId);
+        }
+
+        // Accept/Decline only on a pending incoming request.
+        // Older servers send no direction: then fall back to the
+        // own user id, and if that is unknown too keep the old
+        // behaviour (show the buttons; the server still refuses
+        // anyone who is not the recipient).
+        public boolean canRespond(String ownUserId) {
+            if (!"pending".equals(status)) {
+                return false;
+            }
+            if (!direction.isEmpty()) {
+                return "incoming".equals(direction);
+            }
+            if (ownUserId == null || ownUserId.isEmpty()) {
+                return true;
+            }
+            return ownUserId.equals(toUserId);
+        }
     }
 
     // {"requests":[{id,from_user_id,to_user_id,status,
-    //               created_at,group_tag},..]}
+    //               created_at,group_tag,direction,
+    //               display_name,username},..]}
+    // direction/display_name/username are absent from older
+    // servers; they parse as "" and the old behaviour applies.
     public static List<PrivateRequest> parsePrivateRequests(String json) {
         List<PrivateRequest> out = new ArrayList<>();
         if (json == null) {
@@ -652,6 +705,9 @@ public final class NodeServerLogic {
             r.status = jsonString(obj, "status");
             r.createdAt = jsonLong(obj, "created_at", 0);
             r.groupTag = jsonString(obj, "group_tag");
+            r.direction = jsonString(obj, "direction");
+            r.displayName = jsonString(obj, "display_name");
+            r.username = jsonString(obj, "username");
             if (!r.id.isEmpty()) {
                 out.add(r);
             }
@@ -660,8 +716,9 @@ public final class NodeServerLogic {
     }
 
     // Own user id from an action "me" result account, or "".
-    // (Private requests carry user ids only; without this the
-    // app cannot tell incoming from outgoing, and says so.)
+    // (Older servers' private requests carry user ids only, so
+    // without this the app cannot tell incoming from outgoing
+    // and says so; v0.3.1+ sends direction and the other name.)
     public static String parseMeUserId(String json) {
         if (json == null) {
             return "";

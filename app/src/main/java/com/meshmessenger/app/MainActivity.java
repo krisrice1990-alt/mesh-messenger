@@ -3255,8 +3255,16 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                                     "No private chat requests.");
                             return;
                         }
+                        boolean directionUnknown = false;
+                        for (NodeServerLogic.PrivateRequest r : requests) {
+                            if (ownUserId.isEmpty()
+                                    && r.direction.isEmpty()) {
+                                directionUnknown = true;
+                                break;
+                            }
+                        }
                         MainActivity.this.setPrivateStatus(
-                                ownUserId.isEmpty()
+                                directionUnknown
                                         ? "Requests below. The server "
                                                 + "did not say which are "
                                                 + "incoming, so Accept "
@@ -3268,12 +3276,17 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                                         "MMM d, h:mm a", Locale.ROOT);
                         for (final NodeServerLogic.PrivateRequest r
                                 : requests) {
-                            boolean incoming = !ownUserId.isEmpty()
-                                    && ownUserId.equals(r.toUserId);
-                            boolean outgoing = !ownUserId.isEmpty()
-                                    && ownUserId.equals(r.fromUserId);
-                            String line = (incoming ? "Incoming request"
-                                    : outgoing ? "Request you sent"
+                            boolean incoming = r.isIncoming(ownUserId);
+                            boolean outgoing = r.isOutgoing(ownUserId);
+                            String other = r.otherName();
+                            String line = (incoming
+                                    ? "Incoming request"
+                                            + (other.isEmpty() ? ""
+                                                    : " from " + other)
+                                    : outgoing
+                                    ? "Request you sent"
+                                            + (other.isEmpty() ? ""
+                                                    : " to " + other)
                                     : "Request")
                                     + " · " + r.status
                                     + (r.createdAt > 0
@@ -3286,8 +3299,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
                             TextView row = label(line, 14, TEXT, false);
                             row.setPadding(0, dp(10), 0, dp(4));
                             layout.addView(row);
-                            if ("pending".equals(r.status)
-                                    && (incoming || ownUserId.isEmpty())) {
+                            if (r.canRespond(ownUserId)) {
                                 Button accept = primaryButton("Accept");
                                 accept.setLayoutParams(
                                         new LinearLayout.LayoutParams(
@@ -4070,7 +4082,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.26\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.27\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);
