@@ -564,6 +564,24 @@ public final class NodeServerChecks {
                 && !stray.get(0).otherName().contains("@")
                 && !stray.get(0).username.contains("@"));
 
+        // Presence check-in: "I'm here" only, no location/content.
+        String checkIn = NodeServerLogic.wsCheckIn(5);
+        check("check-in command shape, empty data",
+                checkIn.contains("\"action\":\"check_in\"")
+                && checkIn.contains("\"data\":{}")
+                && !checkIn.contains("lat")
+                && !checkIn.contains("location"));
+        check("check-in interval is two minutes",
+                NodeServerLogic.CHECK_IN_INTERVAL_MS == 120000L);
+        check("check-in due on login, never when logged out",
+                NodeServerLogic.checkInDue(true, 0, 1000)
+                && !NodeServerLogic.checkInDue(false, 0, 1000)
+                && !NodeServerLogic.checkInDue(false, 1000, 9999999));
+        check("check-in not due inside interval, due at it",
+                !NodeServerLogic.checkInDue(true, 1000, 1000 + 119999)
+                && NodeServerLogic.checkInDue(true, 1000, 1000 + 120000)
+                && NodeServerLogic.checkInDue(true, 1000, 1000 + 600000));
+
         System.out.println("NodeServerChecks: " + passed + " passed");
     }
 }

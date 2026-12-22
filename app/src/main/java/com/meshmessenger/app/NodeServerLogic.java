@@ -582,6 +582,29 @@ public final class NodeServerLogic {
         return wsAction(id, "me", "{}");
     }
 
+    // Presence check-in: "I'm here" only. No location, no content.
+    // The server stamps its own clock; fresh for 5 minutes there,
+    // so checking in every 2 minutes leaves two missed rounds of
+    // slack. It lets the server skip the mesh relay for locked
+    // chat when every other member is online reading off HA.
+    public static final long CHECK_IN_INTERVAL_MS = 120000L;
+
+    public static String wsCheckIn(int id) {
+        return wsAction(id, "check_in", "{}");
+    }
+
+    // Pure trigger rule: check in only while logged in, when never
+    // checked in or the interval has passed. Logout / logged-out
+    // always means no check-in, whatever the clock says.
+    public static boolean checkInDue(boolean loggedIn,
+                                     long lastCheckInMs, long nowMs) {
+        if (!loggedIn) {
+            return false;
+        }
+        return lastCheckInMs <= 0
+                || nowMs - lastCheckInMs >= CHECK_IN_INTERVAL_MS;
+    }
+
     public static String wsSetMyContact(int id, String email,
                                         String username,
                                         String displayName) {

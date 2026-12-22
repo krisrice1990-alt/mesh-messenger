@@ -3,6 +3,8 @@ package com.meshmessenger.app;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -23,9 +25,13 @@ import javax.net.ssl.SSLSocketFactory;
 // server on the node network, for locked groups. Separate from the
 // at-home connection in Direct (multiple people at home sharing
 // that home's own Home Assistant) — nothing here touches it, its
-// settings, or its automatic connection. Nothing here runs by
-// itself: every network step starts from the user tapping Log in,
-// Connect, a group, or Log out on the node-network screen.
+// settings, or its automatic connection. Network steps start
+// from the user tapping Log in, Connect, a group, or Log out on
+// the node-network screen, with one quiet exception the user
+// asked for: while logged in, a presence check-in ("I'm here",
+// no location, no content) every 2 minutes, so the server only
+// relays locked chat over the mesh when a member is not online.
+// It stops on logout and fails silently offline.
 public final class NodeServer {
     public interface Callback {
         void onStatus(String message);
@@ -43,6 +49,25 @@ public final class NodeServer {
 
     private final SharedPreferences prefs;
     private volatile boolean busy = false;
+    private final Handler presenceHandler =
+            new Handler(Looper.getMainLooper());
+    private volatile boolean presenceRunning = false;
+    private volatile boolean checkInBusy = false;
+    private volatile long lastCheckInMs = 0;
+    private final Runnable presenceTick = new Runnable() {
+        @Override public void run() {
+            if (!presenceRunning) {
+                return;
+            }
+            if (!loggedIn()) {
+                stopPresence();
+                return;
+            }
+            checkInQuiet();
+            presenceHandler.postDelayed(this,
+                    NodeServerLogic.CHECK_IN_INTERVAL_MS);
+        }
+    };
 
     public NodeServer(Context context) {
         this.prefs = context.getApplicationContext()
@@ -123,6 +148,7 @@ public final class NodeServer {
                             NodeServerLogic.tokenExchangeBody(server, code),
                             "application/x-www-form-urlencoded");
                     storeTokens(server, user, tokenJson);
+                    startPresence();
                     cb.onStatus("Logged in as " + user
                             + ". Asking the server for your locked groups…");
                     myGroups(server, cb);
@@ -156,6 +182,7 @@ public final class NodeServer {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    startPresence();
                     myGroups(server, cb);
                 } catch (Failure f) {
                     cb.onStatus(f.getMessage());
@@ -662,8 +689,65 @@ public final class NodeServer {
         }, "node-server-reset").start();
     }
 
+    // ---- presence check-in ("I'm here" only) ----
+    // Starts on login / Connect / app resume while logged in,
+    // repeats every 2 minutes, stops on logout. No location, no
+    // content, no wake lock: if the phone sleeps or is offline
+    // the check-in just does not happen and the server relays
+    // over the mesh, the safe side.
+    public void startPresence() {
+        if (!loggedIn()) {
+            return;
+        }
+        if (!presenceRunning) {
+            presenceRunning = true;
+            presenceHandler.removeCallbacks(presenceTick);
+            presenceHandler.post(presenceTick);
+        } else if (NodeServerLogic.checkInDue(true, lastCheckInMs,
+                System.currentTimeMillis())) {
+            checkInQuiet();
+        }
+    }
+
+    // App came to the foreground: check in now if due, and make
+    // sure the interval is running again after sleep/background.
+    public void onForeground() {
+        startPresence();
+    }
+
+    public void stopPresence() {
+        presenceRunning = false;
+        presenceHandler.removeCallbacks(presenceTick);
+    }
+
+    private void checkInQuiet() {
+        final NodeServerLogic.Server server = savedParsed();
+        if (server == null || !loggedIn() || checkInBusy) {
+            return;
+        }
+        checkInBusy = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    String token = freshAccessToken(server);
+                    String reply = websocketCommand(server, token,
+                            NodeServerLogic.wsCheckIn(5), 5);
+                    if (NodeServerLogic.wsSuccess(reply)) {
+                        lastCheckInMs = System.currentTimeMillis();
+                    }
+                } catch (Exception ignored) {
+                    // Offline or expired: say nothing. No check-in
+                    // recorded server-side means mesh relay, safe.
+                } finally {
+                    checkInBusy = false;
+                }
+            }
+        }, "node-server-check-in").start();
+    }
+
     // Clears only the node-network session. Home settings untouched.
     public void logout(final Callback cb) {
+        stopPresence();
         final NodeServerLogic.Server server = savedParsed();
         final String refresh = this.prefs.getString("refresh", "");
         this.prefs.edit().clear().apply();

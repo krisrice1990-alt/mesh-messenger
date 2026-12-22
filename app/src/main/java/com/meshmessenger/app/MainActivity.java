@@ -196,6 +196,10 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
     protected void onResume() {
         super.onResume();
         this.engine.appForeground = true;
+        // Presence: if logged in to the node server, say "I'm
+        // here" (no location) so locked chat is not relayed over
+        // the mesh for nothing. Quiet if offline/logged out.
+        this.nodeServer.onForeground();
         this.switcher.start();
         this.switcher.tickNow();
         ensureService();
@@ -4146,7 +4150,7 @@ public class MainActivity extends Activity implements Engine.Listener, Direct.Li
         linearLayout.addView(linearLayoutCard2);
         LinearLayout linearLayoutCard4 = card();
         linearLayoutCard4.addView(sectionTitle("About & diagnostics"));
-        linearLayoutCard4.addView(label("Mesh Messenger version 1.28\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
+        linearLayoutCard4.addView(label("Mesh Messenger version 1.29\nAutomatic Home Assistant TCP proxy only — direct Wi-Fi/Bluetooth only when you pick a device above. Separate chats per channel and person, and a node map. Your username is shown on every message you send. The node-network server login above is separate, for locked groups.", 14, i, false));
         Button diagButton = plainButton("Copy connection diagnostics");
         LinearLayout.LayoutParams diagParams = new LinearLayout.LayoutParams(-1, -2);
         diagParams.topMargin = dp(12);

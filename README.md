@@ -26,6 +26,20 @@ Enable the proxy once in Home Assistant: **Settings → Devices & services → M
 - Message queue with honest delivery states, notifications, and text-to-speech read-aloud.
 - Connection step log on the Chat screen showing exactly what it tried and why it failed.
 
+## Version 1.29
+
+Presence check-in: while logged in to the node-network server, the
+app quietly says "I'm here" on login, when you come back to the app,
+and every 2 minutes. That is all it sends — no location, no message
+content. It lets the server skip relaying locked chat back over the
+mesh when everybody in the group is online reading off the server;
+if anyone has not checked in recently (offline, app closed, radio
+only), the server relays over the mesh like before, so field
+members still get it without internet. Check-in stops on logout
+and fails silently offline. Source only in this change — no APK,
+original signing key is not on the build machine. Not live-proven
+yet.
+
 ## Version 1.28
 
 Email verification in the app (token entry + Verify email, resend by
